@@ -1,0 +1,14 @@
+# FACISAC-WEB Production Dependencies (Vercel + Supabase)
+fastapi==0.165.0
+starlette==1.10.0
+uvicorn==0.55.0
+pydantic==2.14.4
+python-multipart==0.0.34
+Jinja2==3.1.6
+openpyxl==3.1.5
+cryptography==50.0.2
+python-dotenv==1.2.4
+PyYAML==6.0.4
+psycopg[binary]>=3.2.0
+httpx==0.29.0
+tenacity==9.2.1

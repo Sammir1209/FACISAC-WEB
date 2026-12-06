@@ -1,0 +1,437 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ==========================================================================
+   FACISAC UI SYSTEM - THEME VARIABLES & DARK MODE PALETTE
+   ========================================================================== */
+
+:root {
+  --app-bg: #f8fafc;
+  --app-surface: #ffffff;
+  --app-border: #e2e8f0;
+  --app-text: #0f172a;
+  --brand-navy: #0B2B5E;
+  --brand-blue: #0A58A8;
+  --brand-sky: #0284C7;
+  --brand-ink: #0F172A;
+}
+
+html.dark {
+  --app-bg: #070d18;
+  --app-surface: #0e1726;
+  --app-card: #121e33;
+  --app-border: #1e293b;
+  --app-text: #f1f5f9;
+}
+
+html.dark body {
+  background-color: #070d18 !important;
+  color: #f1f5f9 !important;
+}
+
+html.dark aside {
+  background-color: #0a1120 !important;
+  border-color: #1a253a !important;
+}
+
+html.dark header {
+  background-color: rgba(10, 17, 32, 0.85) !important;
+  border-color: #1a253a !important;
+}
+
+/* Enhancements for cards and panels in dark mode */
+html.dark .bg-white {
+  background-color: #0e1726 !important;
+  border-color: #1e2d48 !important;
+}
+
+html.dark .bg-slate-50 {
+  background-color: #0b1322 !important;
+}
+
+html.dark .border-slate-200 {
+  border-color: #1e2d48 !important;
+}
+
+html.dark .divide-slate-100 > :not([hidden]) ~ :not([hidden]),
+html.dark .divide-slate-200 > :not([hidden]) ~ :not([hidden]) {
+  border-color: #1a263c !important;
+}
+
+html.dark input,
+html.dark select,
+html.dark textarea {
+  background-color: #09101c !important;
+  border-color: #243552 !important;
+  color: #f1f5f9 !important;
+}
+
+html.dark input:focus,
+html.dark select:focus,
+html.dark textarea:focus {
+  border-color: #3b82f6 !important;
+  outline: none;
+}
+
+@layer utilities {
+  .print-exact {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+}
+
+/* Animations */
+@keyframes pulseSubtle {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.85; transform: scale(1.02); }
+}
+
+.animate-pulse-subtle {
+  animation: pulseSubtle 3s infinite ease-in-out;
+}
+
+/* Custom switch toggle */
+.toggle-checkbox:checked {
+  right: 0;
+  border-color: #2563eb;
+}
+.toggle-checkbox:checked + .toggle-label {
+  background-color: #2563eb;
+}
+
+/* Print specifications */
+@media print {
+  @page {
+    margin: 8mm;
+    size: auto;
+  }
+  
+  html, body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-size: 11pt !important;
+  }
+
+  body * {
+    visibility: hidden;
+  }
+
+  #print-area, #print-area * {
+    visibility: visible;
+  }
+
+  #print-area {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .no-print, .no-print * {
+    display: none !important;
+  }
+}
+
+/* Invoice theme styles */
+.invoice-watermark {
+  background-image: radial-gradient(rgba(30, 58, 138, 0.04) 1px, transparent 0);
+  background-size: 16px 16px;
+}
+
+.ticket-80mm-layout {
+  width: 76mm;
+  max-width: 76mm;
+  margin-left: auto;
+  margin-right: auto;
+  font-family: 'JetBrains Mono', monospace, Courier;
+  font-size: 10px;
+  line-height: 1.35;
+}
+
+/* =========================================================
+   NOTIFICACIONES TOAST ULTRA-MODERNAS (GLASSMORPHISM)
+   ========================================================= */
+@keyframes toastSlideIn {
+  0% {
+    opacity: 0;
+    transform: translateX(110%) scale(0.94);
+  }
+  70% {
+    opacity: 1;
+    transform: translateX(-6px) scale(1.01);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes toastSlideOut {
+  0% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(115%) scale(0.92);
+  }
+}
+
+@keyframes toastProgress {
+  from {
+    width: 100%;
+  }
+  to {
+    width: 0%;
+  }
+}
+
+.facisac-toast-enter {
+  animation: toastSlideIn 0.38s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.facisac-toast-exit {
+  animation: toastSlideOut 0.3s cubic-bezier(0.7, 0, 0.84, 0) forwards;
+}
+
+.facisac-toast-progress {
+  animation: toastProgress 3.8s linear forwards;
+}
+
+/* =========================================================
+   FACISAC DESIGN SYSTEM — COMPONENTES UI/UX PREMIUM
+   Paleta oficial del logo: #0B2B5E (Navy), #0A58A8 (Blue), #0284C7 (Sky)
+   ========================================================= */
+@keyframes tabFadeIn {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.tab-pane:not(.hidden) {
+  animation: tabFadeIn 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Botones principales FACISAC con micro-interacción y brillo */
+.btn-facisac {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.625rem 1.25rem;
+  border-radius: 0.75rem;
+  font-weight: 700;
+  font-size: 0.8125rem;
+  color: #ffffff;
+  background: linear-gradient(135deg, var(--brand-navy) 0%, var(--brand-blue) 60%, var(--brand-sky) 100%);
+  box-shadow: 0 6px 18px -4px rgba(10, 88, 168, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s ease, filter 0.2s ease;
+  cursor: pointer;
+}
+.btn-facisac:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 24px -4px rgba(10, 88, 168, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  filter: brightness(1.06);
+}
+.btn-facisac:active {
+  transform: translateY(0) scale(0.98);
+}
+.btn-facisac:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.btn-facisac-outline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.575rem 1.15rem;
+  border-radius: 0.75rem;
+  font-weight: 700;
+  font-size: 0.8125rem;
+  color: var(--brand-navy);
+  background: #ffffff;
+  border: 1.5px solid rgba(10, 88, 168, 0.28);
+  box-shadow: 0 2px 6px rgba(11, 43, 94, 0.06);
+  transition: all 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  cursor: pointer;
+}
+.btn-facisac-outline:hover {
+  border-color: var(--brand-blue);
+  background: rgba(10, 88, 168, 0.05);
+  transform: translateY(-1px);
+}
+html.dark .btn-facisac-outline {
+  color: #e2e8f0;
+  background: #0e1726;
+  border-color: #26416b;
+}
+html.dark .btn-facisac-outline:hover {
+  background: #142238;
+  border-color: #3b82f6;
+}
+
+.btn-facisac-emerald {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.625rem 1.25rem;
+  border-radius: 0.75rem;
+  font-weight: 700;
+  font-size: 0.8125rem;
+  color: #ffffff;
+  background: linear-gradient(135deg, #047857 0%, #059669 65%, #10b981 100%);
+  box-shadow: 0 6px 18px -4px rgba(5, 150, 105, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s ease, filter 0.2s ease;
+  cursor: pointer;
+}
+.btn-facisac-emerald:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 24px -4px rgba(5, 150, 105, 0.52);
+  filter: brightness(1.06);
+}
+.btn-facisac-emerald:active {
+  transform: translateY(0) scale(0.98);
+}
+
+/* Inputs y Dropdowns elegantes */
+.input-facisac,
+.select-facisac {
+  width: 100%;
+  border-radius: 0.75rem;
+  border: 1.5px solid #cbd5e1;
+  background-color: #ffffff;
+  padding: 0.55rem 0.85rem;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: #0f172a;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+}
+.input-facisac:focus,
+.select-facisac:focus {
+  outline: none;
+  border-color: var(--brand-blue);
+  box-shadow: 0 0 0 3.5px rgba(10, 88, 168, 0.16);
+}
+.select-facisac {
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%230A58A8' stroke-width='2.2'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' d='M19 9l-7 7-7-7'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.75rem center;
+  background-size: 1rem 1rem;
+  padding-right: 2.25rem;
+  cursor: pointer;
+}
+
+/* Tarjetas de formulario con borde superior de marca */
+.form-card {
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  border-top: 3px solid var(--brand-blue);
+  border-radius: 1rem;
+  box-shadow: 0 8px 24px -8px rgba(11, 43, 94, 0.08);
+  transition: box-shadow 0.22s ease, transform 0.22s ease;
+}
+.form-card:hover {
+  box-shadow: 0 12px 30px -8px rgba(11, 43, 94, 0.13);
+}
+
+/* Switch animado moderno */
+.toggle-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 2.75rem;
+  height: 1.5rem;
+  border-radius: 9999px;
+  background-color: #cbd5e1;
+  transition: background-color 0.22s ease;
+  cursor: pointer;
+}
+.toggle-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+.toggle-switch .toggle-knob {
+  position: absolute;
+  left: 0.1875rem;
+  width: 1.125rem;
+  height: 1.125rem;
+  border-radius: 9999px;
+  background-color: #ffffff;
+  box-shadow: 0 2px 5px rgba(15, 23, 42, 0.25);
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.toggle-switch input:checked + .toggle-knob {
+  transform: translateX(1.25rem);
+}
+.toggle-switch:has(input:checked) {
+  background: linear-gradient(135deg, var(--brand-navy), var(--brand-blue));
+}
+
+/* Slider / Range moderno */
+.range-facisac {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 0.45rem;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, var(--brand-navy), var(--brand-sky));
+  outline: none;
+}
+.range-facisac::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 1.15rem;
+  height: 1.15rem;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 2.5px solid var(--brand-blue);
+  box-shadow: 0 2px 8px rgba(11, 43, 94, 0.35);
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+.range-facisac::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+/* Glassmorphism & Dark-mode refinements for FACISAC UI */
+.glass-panel {
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(203, 213, 225, 0.7);
+}
+html.dark .glass-panel {
+  background: rgba(14, 23, 38, 0.8);
+  border: 1px solid rgba(36, 53, 82, 0.7);
+}
+html.dark .input-facisac,
+html.dark .select-facisac {
+  background-color: #09101c;
+  border-color: #243552;
+  color: #f1f5f9;
+}
+html.dark .form-card {
+  background: #0e1726;
+  border-color: #1e2d48;
+  border-top-color: var(--brand-sky);
+}
+
+
