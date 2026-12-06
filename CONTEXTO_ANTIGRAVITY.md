@@ -1,58 +1,62 @@
 # CONTEXTO PARA ANTIGRAVITY (Memoria Completa del Proyecto FACISAC-WEB)
 
 > **Instrucción para Antigravity al abrir este repositorio en otra laptop:**
-> Este documento resume exactamente cómo funciona el proyecto, qué se implementó, qué bugs reales se resolvieron en SUNAT y qué reglas debes respetar para continuar sin perder contexto.
+> Este documento resume cómo funciona el proyecto, las mejoras implementadas (R1–R5), los bugs reales resueltos en SUNAT y las reglas permanentes que debes respetar en cada sesión.
 
 ---
 
-## 1. Visión General del Negocio
-- **Estudio Contable**: FACISAC (RUC `20603462476`), gestiona ~53 empresas clientes (muchas en **San Martín / Amazonía — Ley N° 27037 Exonerado de IGV**).
-- **Regla de Oro**: **CERO simulaciones ni datos inventados**. Todas las consultas, extracciones de APIs, emisiones SEE-SOL y ediciones SIRE RCE se ejecutan contra los portales/APIs oficiales de SUNAT usando las credenciales reales almacenadas en `clients` y `sunat_api_config`.
+## 1. Visión General del Negocio y Reglas Permanentes
+- **Operación Dual**:
+  - **Estudio Contable (`/estudio`)**: gestiona la cartera de empresas clientes (~53 empresas, muchas en **San Martín / Amazonía — Ley N° 27037 Exonerado de IGV**).
+  - **Empresa FACISAC (`/facisac`)**: módulo completamente independiente para **`FACI SERVICIOS GENERALES & CONTRATISTAS S.A.C.` (`RUC 20603462476`)** con su propio Facturador, Compras (RCE), Ventas (RVIE/CPE), AFPnet & Planilla y Alertas SUNAT, sin mezclarse con la lista de clientes del estudio (`exclude_ruc=20603462476`).
+- **Regla de Oro (Cero Datos Inventados)**: Todas las consultas, extracciones de APIs, emisiones SEE-SOL y ediciones SIRE RCE se ejecutan contra los portales/APIs oficiales de SUNAT usando las credenciales reales almacenadas en `clients` y `sunat_api_config` (en pruebas automatizadas se usan mocks deterministas locales).
+- **Regla Permanente de GitHub (R5)**:
+  - **SIEMPRE** subir toda mejora verificada (código, corrección o documentación) a **`https://github.com/Sammir1209/FACISAC-WEB.git`** en la rama **`main`**.
+  - **Antes de hacer `git commit` y `git push origin main`**: verificar `.gitignore` y comprobar con `git status` / `git ls-files` que **`facisac.db`**, **`.env`**, **`evidencias/`**, **`node_modules/`** y **`.next/`** NO estén rastreados ni en stage.
 
 ---
 
-## 2. Lo que ya se implementó y verificó en vivo
+## 2. Arquitectura Actual (Next.js + FastAPI)
 
-### A. Facturación Electrónica y SEE-SOL (`app/routers/invoices.py`, `scripts/sunat_invoice_runner.py`)
-- **Exonerado IGV (Ley 27037 - Promoción de la Amazonía)**: al seleccionar Mes y Año de contabilidad, el formulario autocompleta la descripción en `2. Conceptos / Servicios`.
-- **Diseños de impresión**: quedaron activos únicamente el diseño oficial **A4 Ejecutivo** y la **Ticketera**.
-- **Notas de Crédito / Anulación**: flujo conectado a la sesión SUNAT SEE-SOL.
+### Frontend (`frontend/` — Next.js App Router + TypeScript + Tailwind CSS v4 + Lucide)
+El HTML monolítico heredado (`templates/index.html`) fue **eliminado**. Todas las vistas viven en `frontend/src/app/`:
+- **`/` (`page.tsx`)**: Pantalla de inicio dual para elegir entre **Estudio Contable** (`/estudio`) o **Empresa FACISAC** (`/facisac`).
+- **`/estudio` (`estudio/layout.tsx` y subrutas)**:
+  - Sidebar limpio (**sin** `Edición RCE & Evidencias`, `Posibles Clientes`, `SIRE Automático`, `Facturador Electrónico` ni `Centro AFPnet & Planilla`, que ahora viven dentro de cada cliente).
+  - `/estudio`: Dashboard del Estudio (`exclude_ruc=20603462476`).
+  - `/estudio/clientes`: Tarjetas de clientes; al hacer clic en el **nombre o razón social** se navega a `/estudio/clientes/[id]`.
+  - `/estudio/clientes/[id]`: Workspace dedicado por cliente con 5 pestañas:
+    1. **Información & Credenciales** (edición, claves SOL/AFP).
+    2. **RCE & Evidencias** (ejecución en vivo, tabla de comprobantes retenidos por inconsistencia BI/IGV, visor de capturas `/evidencias/...`).
+    3. **SIRE Compras & Ventas (RCE / RVIE) + CPE** (extracción paginada `POST /api/rapifac/sire-extract/{ruc}` y caché `GET /api/rapifac/sire-cache/{ruc}` + Explorador CPE SEE-SOL).
+    4. **Facturador Electrónico Aislado** (`GET/POST /api/emitter-config?ruc={client.ruc}`, emisión Factura/Boleta/NC con `emitter_ruc`, A4/80mm + QR sin filtrar cuentas bancarias de FACISAC a otros clientes, y **eliminación** `DELETE /api/invoices/{id}`).
+    5. **AFPnet & Planilla** (generador de planilla 16 columnas, consulta masiva, simulador SBS).
+  - `/estudio/cumplimiento`, `/estudio/finanzas`, `/estudio/apis-sunat`, `/estudio/herramientas`.
+- **`/facisac` (`facisac/page.tsx`)**: Módulo independiente de `20603462476` con Resumen & Alertas SUNAT, Facturador FACISAC, Compras RCE, Ventas RVIE/CPE y AFPnet & Planilla.
+- **Proxy (`frontend/next.config.ts`)**: Reescribe `/api/:path*`, `/evidencias/:path*` y `/static/:path*` hacia `BACKEND_URL` (`http://127.0.0.1:8000`) con `experimental.proxyTimeout: 120000` para soportar flujos Playwright/SIRE de larga duración.
 
-### B. Centro de APIs SIRE y Explorador CPE (`app/routers/rapifac_flow.py`, `scripts/sunat_api_extractor.py`, `scripts/sunat_cpe_consultor.py`)
-- Se corrigió el bug de redirección en login SOL: `"e-menu.sunat.gob.pe" in url` hacía match prematuro con el parámetro `originalUrl=...` de `api-seguridad.sunat.gob.pe`; se cambió a `.startswith("https://e-menu.sunat.gob.pe")`.
-- Credenciales API SIRE de clientes almacenadas en `sunat_api_config` y consultadas vía OAuth2 (`scripts/sunat_api_client.py`).
-
-### C. Robot SIRE RCE — Traslado `Dest Grav` → `Dest No Grav = 0.00` (`scripts/sunat_rce_runner.py`)
-Esta fue la automatización principal perfeccionada y probada con múltiples empresas reales (`SUPERMARKET EL GOOL SAC`, `HONGZHI S.A.C.`, `GRUPO EMPRESARIAL BEEN 10 EIRL`, `EJUMOSA E.I.R.L.`, `HONGWANG SAC`, `GUERRERO RENGIFO VALERIA`):
-
-1. **Navegación directa y superación de modales SUNAT**:
-   - Login SOL → `#btnWithOutCode` ("Continuar sin código", espera `domcontentloaded` 30s + detección inmediata de errores `#divMensajeError, .alert-danger, #spanMensajeError`).
-   - Omisión de `#ifrVCE` ("Finalizar", "Continuar sin confirmar", "Ver más tarde").
-   - Navegación directa al módulo SIRE RCE (Gestión de Compras):
-     `https://e-menu.sunat.gob.pe/cl-ti-itmenu/MenuInternet.htm?action=execute&code=60.2.2.1.1&s=ww1`
-   - `_dismiss_sire_modals()` antes y después de seleccionar Año/Mes (`Aceptar`), evitando que avisos `ngb-modal-window` (p. ej. en empresas con 0 compras) bloqueen el clic en **Propuesta del RCE**.
-2. **Regla contable implementada**:
-   - Detectar todo comprobante donde `abs(mtoBIGravadaDG) > 0.0001` o `abs(mtoIgvIpmDG) > 0.0001` (**incluyendo negativos `-xx`** como Notas de Crédito, ej. `-15.04` / `-2.71`).
-   - Trasladar `Base Imp Dest Grav` (`#mtoBIGravadaDG`) → `Base Imp Dest No Grav` (`#mtoBIGravadaDNG`) e `IGV / IPM Dest Grav` (`#mtoIgvIpmDG`) → `IGV / IMP Dest No Grav` (`#mtoIgvIpmDNG`), sumando si ya existía monto previo en `Dest No Grav` y dejando `Dest Grav` en `0.00`.
-   - `_fmt_num()` evita valores `-0.00` y `_build_rce_put_payload()` normaliza `fecEmision` y `fecEmisionMod` (en `documentoMod`) a `DD/MM/YYYY`.
-3. **Modo Turbo (`httpx` + `tenacity` + `ThreadPoolExecutor`)**:
-   - Playwright captura el header `Authorization: Bearer ...` de `api-sire.sunat.gob.pe` al abrir `Propuesta del RCE`.
-   - En un hilo dedicado (`ThreadPoolExecutor` para no chocar con el event loop interno de `sync_playwright`), `httpx.AsyncClient` descarga todas las páginas (`perPage=100`) y ejecuta `PUT .../v1/contribuyente/migeigv/libros/rce/propuesta/web/propuestarce/{periodo}` en paralelo (`Semaphore(5)`) con reintentos `tenacity`.
-   - Espera `0.6s` y hace post-verificación real contra SUNAT confirmando `mtoBIGravadaDG == 0.0` y `mtoIgvIpmDG == 0.0` (`verified_zero`).
-   - Si algún comprobante fallara en API, cae automáticamente al **respaldo UI** (checkbox → `Complementar Propuesta` → `Editar` → `Guardar` → confirmar).
-   - Si hubo ediciones, pulsa **Actualizar** → **Si** (sin tilde) y centra el scroll horizontal de la tabla en `BI Gravado DG .. Total CP` para tomar la captura `full_page=True` en `evidencias/` y guardarla en `rce_edits`.
-
-### D. Interfaz Web y Modales (`templates/index.html`, `app/routers/sire_accounting.py`)
-- **Popup Central de Carga (`#rce-job-modal`, `z-index: 9990`)**:
-  - Altura máxima fija (`max-h-[85vh]`) con cuerpo scrollable (`overflow-y-auto`) para mantener sus dimensiones al mostrar la captura.
-  - 3 tarjetas en vivo: `Total Propuesta`, `Por Editar (DG ≠ 0)`, `Editados (X / Y)`.
-  - Barra de progreso real, 4 etapas visuales, comprobante actual (`job-current-doc`), bitácora completa (`logs` guardados en `RCE_JOBS[job_id]` para no perder ningún ítem entre polls de `400ms`), y miniatura de evidencia.
-- **Visor de Captura (`#image-modal`, `z-index: 9999`)**:
-  - Marco corporativo **FACISAC** (`#0B2B5E` → `#0A58A8`), compacto (`max-w-4xl`, imagen `max-h-[68vh]`), botón `✕ Cerrar` en cabecera, cierre al hacer clic fuera del marco y enlace para abrir en pestaña nueva.
+### Backend (`main.py`, `app/`, `scripts/`)
+- `GET /` en `app/routers/system.py` retorna JSON de salud: `{"service": "FACISAC-WEB API", "status": "ok", "frontend": "Next.js"}`.
+- **Aislamiento Facturador (`app/routers/system.py`, `app/routers/invoices.py`, `scripts/sunat_invoice_runner.py`)**:
+  - FACISAC (`20603462476`) usa claves `emitter_*` en `app_settings`; cada cliente usa `emitter_profile:{ruc}` aislado.
+  - `POST /api/emitter-config` resuelve `target_ruc` desde query `?ruc=` o body (`ruc` / `emitter_ruc`) para evitar sobrescritura cruzada.
+  - `GET /api/dashboard` con `exclude_ruc` excluye FACISAC de métricas del estudio y filtra `facisac_billing` estrictamente por `WHERE emitter_ruc = '20603462476'`.
 
 ---
 
-## 3. Notas Operativas para el Siguiente Antigravity
+## 3. Auditoría R1: Flujo SIRE RCE / RVIE y Guardia BI / IGV
+
+1. **Mapeo de campos BI e IGV (`scripts/sunat_rce_runner.py`, `scripts/sunat_api_client.py`)**:
+   - En RCE `PUT .../propuestarce/{per}` se trasladan `mtoBIGravadaDG` → `mtoBIGravadaDNG` e `mtoIgvIpmDG` → `mtoIGVDNG` sumando los importes previos de `DNG` y normalizando fechas `DD/MM/YYYY` sin `-0.00`.
+   - En `fetch_sire_rce_summary` se corrigió el cálculo de `rce_base` y `rce_igv` para sumar `DG + DGNG + DNG + ValorAdqNG` (evitando que caiga a `0` tras mover `DG -> DNG`), y se añadieron `fetch_sire_rce_records` y `fetch_sire_rvie_records` con paginación completa y fallback automático `400/404` para RVIE.
+2. **Guardia Obligatoria de Consistencia BI vs IGV (`validate_rce_bi_igv_consistency`)**:
+   - **Reglas**: detecta `IGV_SIN_BI` (`IGV ≠ 0` y `BI = 0`), `BI_SIN_IGV` (`|BI| > 0.05` y `IGV = 0`), `SIGNO_INCONSISTENTE` (signos opuestos) y `RATIO_IGV_ANOMALO` (tanto sub-unitario `< 1.0` como fuera del rango `5%–25%`).
+   - **Modo Turbo API y Respaldo UI**: cualquier comprobante inconsistente **NUNCA** se envía por `PUT` ni se guarda en SUNAT (`Cancelar` en modal UI); se agrega a `flagged_docs`, activa `needs_review = 1` en `clients` y persiste en `rce_edits` con `status = 'REVISION_MANUAL'` y `flagged_docs_json`.
+
+---
+
+## 4. Notas Operativas en Windows
+- **Launcher**: Usar `Iniciar_FACISAC.bat` (agrega `%LOCALAPPDATA%\Programs\nodejs` al `PATH` si existe, compila `frontend\.next` si falta, y abre FastAPI `:8000` + Next.js `:3000`).
 - **Shell en Windows**: PowerShell 5.1 no soporta `&&` ni `||`; usa `;` o scripts `.py` dedicados.
-- **Reinicio de servidor**: tras modificar archivos en `app/` o `scripts/`, siempre reiniciar `uvicorn main:app --host 127.0.0.1 --port 8000` (los cambios en `templates/index.html` solo requieren `Ctrl+R` en el navegador).
-- **Despliegue Cloud**: `app/db.py` soporta SQLite local (`facisac.db`) y Supabase PostgreSQL (`DATABASE_URL`). `vercel.json` apunta a `main.py` y `render.yaml` configura el backend Python + Playwright.
+- **Reinicio de servidor**: tras modificar archivos en `app/` o `scripts/`, reiniciar `uvicorn main:app --host 127.0.0.1 --port 8000`; tras cambios en `frontend/`, reconstruir con `npm run build`.
+- **Despliegue Cloud**: `app/db.py` soporta SQLite local (`facisac.db`) y Supabase PostgreSQL (`DATABASE_URL`). `vercel.json` enruta la API a `main.py` y `render.yaml` configura el backend Python + Playwright.

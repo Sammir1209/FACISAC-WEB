@@ -6,11 +6,10 @@ from typing import Optional
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IS_VERCEL = bool(os.environ.get("VERCEL", "").strip())
 EVIDENCIAS_DIR = "/tmp/evidencias" if IS_VERCEL else os.path.join(BASE_DIR, "evidencias")
-TEMPLATES_DIR = os.path.join(BASE_DIR, "templates")
 EXPORTS_DIR = "/tmp/exports" if IS_VERCEL else os.path.join(BASE_DIR, "exports")
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
-for _d in (EVIDENCIAS_DIR, TEMPLATES_DIR, EXPORTS_DIR, STATIC_DIR):
+for _d in (EVIDENCIAS_DIR, EXPORTS_DIR, STATIC_DIR):
     os.makedirs(_d, exist_ok=True)
 
 RCE_JOBS: dict[str, dict] = {}

@@ -357,22 +357,27 @@ def _compute_worker_row(w: AfpWorkerItem) -> dict:
 
 
 @router.get("/api/afp/clients-afp-matrix")
-def get_clients_afp_matrix(period: str = Query(default="2026-11")):
+def get_clients_afp_matrix(
+    period: str = Query(default="2026-11"),
+    exclude_ruc: Optional[str] = Query(default=None),
+):
     """Lista los clientes con planilla/AFPnet habilitada y su estado mensual."""
     conn = get_connection()
     try:
-        rows = conn.execute(
-            """
+        query = """
             SELECT c.id, c.ruc, c.business_name, c.afp_user, c.afp_pass, c.has_afp,
                    COALESCE(mc.afp_status, 'PENDIENTE') AS afp_status
             FROM clients c
             LEFT JOIN monthly_compliance mc ON mc.client_id = c.id AND mc.period = ?
             WHERE c.is_active = 1
               AND (COALESCE(c.has_afp, 0) = 1 OR COALESCE(c.afp_user, '') != '')
-            ORDER BY c.order_num ASC, c.business_name ASC
-            """,
-            (period,),
-        ).fetchall()
+        """
+        params = [period]
+        if exclude_ruc and exclude_ruc.strip():
+            query += " AND c.ruc != ?"
+            params.append(exclude_ruc.strip())
+        query += " ORDER BY c.order_num ASC, c.business_name ASC"
+        rows = conn.execute(query, params).fetchall()
         clients = [dict(r) for r in rows]
         return {
             "ok": True,

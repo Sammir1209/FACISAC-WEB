@@ -2,7 +2,19 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
     {
-      "source": "/(.*)",
+      "source": "/api/(.*)",
+      "destination": "/main.py"
+    },
+    {
+      "source": "/evidencias/(.*)",
+      "destination": "/main.py"
+    },
+    {
+      "source": "/static/(.*)",
+      "destination": "/main.py"
+    },
+    {
+      "source": "/",
       "destination": "/main.py"
     }
   ]

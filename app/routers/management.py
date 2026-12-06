@@ -2,7 +2,7 @@
 
 import sqlite3
 from typing import Optional
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from app.db import get_connection
 from app.schemas import (
@@ -23,6 +23,7 @@ def list_clients(
     search: Optional[str] = None,
     regime: Optional[str] = None,
     active_filter: str = "ACTIVE",
+    exclude_ruc: Optional[str] = Query(default=None),
 ):
     conn = get_connection()
     try:
@@ -38,6 +39,10 @@ def list_clients(
         elif active_filter == "INACTIVE":
             query += " AND c.is_active = 0"
 
+        if exclude_ruc and exclude_ruc.strip():
+            query += " AND c.ruc != ?"
+            params.append(exclude_ruc.strip())
+
         if search:
             query += " AND (c.business_name LIKE ? OR c.ruc LIKE ? OR c.sunat_user LIKE ?)"
             params.extend([f"%{search}%", f"%{search}%", f"%{search}%"])
@@ -48,6 +53,53 @@ def list_clients(
         query += " ORDER BY c.is_active DESC, c.order_num ASC, c.business_name ASC"
         rows = conn.execute(query, params).fetchall()
         return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+@router.get("/api/clients/{client_id}")
+def get_client(client_id: int):
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT c.*,
+                   (SELECT COUNT(*) FROM rce_edits r WHERE r.client_id = c.id) as rce_count
+            FROM clients c
+            WHERE c.id = ?
+            """,
+            (client_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Cliente no encontrado.")
+
+        client = dict(row)
+        api_row = conn.execute(
+            "SELECT * FROM sunat_api_config WHERE ruc = ?",
+            (client["ruc"],),
+        ).fetchone()
+        api_dict = dict(api_row) if api_row else {}
+        has_sol = bool((client.get("sunat_user") or "").strip() and (client.get("sunat_pass") or "").strip())
+        has_api = bool((api_dict.get("client_id") or "").strip() and (api_dict.get("client_secret") or "").strip())
+        if not has_sol and not has_api:
+            oauth_status = "SIN_SOL"
+        elif has_api and (api_dict.get("oauth_status") or "") == "VALIDADO":
+            oauth_status = "VALIDADO"
+        elif has_api and (api_dict.get("oauth_status") or "") == "ERROR":
+            oauth_status = "ERROR"
+        else:
+            oauth_status = "PENDIENTE"
+
+        client["api_status"] = {
+            "has_sol": has_sol,
+            "has_api": has_api,
+            "oauth_status": oauth_status,
+            "app_name": api_dict.get("app_name") or "",
+            "client_id": api_dict.get("client_id") or "",
+            "last_token_check": api_dict.get("last_token_check") or "",
+            "last_error": api_dict.get("last_error") or "",
+        }
+        return client
     finally:
         conn.close()
 
@@ -256,11 +308,10 @@ def delete_expense(expense_id: int):
 
 
 @router.get("/api/fv3800")
-def list_fv3800():
+def list_fv3800(exclude_ruc: Optional[str] = Query(default=None)):
     conn = get_connection()
     try:
-        rows = conn.execute(
-            """
+        query = """
             SELECT c.id as client_id, c.business_name, c.ruc, c.tax_regime,
                    COALESCE(f.period, '2025-09') as period,
                    COALESCE(f.status, 'PENDIENTE') as status,
@@ -269,9 +320,13 @@ def list_fv3800():
             FROM clients c
             LEFT JOIN fv3800_records f ON c.id = f.client_id
             WHERE c.is_active = 1 AND c.ruc LIKE '20%'
-            ORDER BY c.order_num ASC, c.business_name ASC
-            """
-        ).fetchall()
+        """
+        params = []
+        if exclude_ruc and exclude_ruc.strip():
+            query += " AND c.ruc != ?"
+            params.append(exclude_ruc.strip())
+        query += " ORDER BY c.order_num ASC, c.business_name ASC"
+        rows = conn.execute(query, params).fetchall()
         return [dict(r) for r in rows]
     finally:
         conn.close()
@@ -321,11 +376,13 @@ def update_checklist(data: ChecklistUpdate):
 
 
 @router.get("/api/checklist")
-def get_checklist(period: str = "2026-11"):
+def get_checklist(
+    period: str = "2026-11",
+    exclude_ruc: Optional[str] = Query(default=None),
+):
     conn = get_connection()
     try:
-        rows = conn.execute(
-            """
+        query = """
             SELECT c.id as client_id, c.order_num, c.business_name, c.ruc, c.last_digit,
                    c.tax_regime, c.labor_regime, c.has_afp,
                    COALESCE(m.sire_status, 'PENDIENTE') as sire_status,
@@ -339,10 +396,13 @@ def get_checklist(period: str = "2026-11"):
             FROM clients c
             LEFT JOIN monthly_compliance m ON c.id = m.client_id AND m.period = ?
             WHERE c.is_active = 1
-            ORDER BY c.order_num ASC, c.business_name ASC
-            """,
-            (period, period, period, period),
-        ).fetchall()
+        """
+        params = [period, period, period, period]
+        if exclude_ruc and exclude_ruc.strip():
+            query += " AND c.ruc != ?"
+            params.append(exclude_ruc.strip())
+        query += " ORDER BY c.order_num ASC, c.business_name ASC"
+        rows = conn.execute(query, params).fetchall()
     finally:
         conn.close()
 

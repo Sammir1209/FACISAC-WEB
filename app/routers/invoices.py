@@ -59,7 +59,7 @@ def delete_invoice(invoice_id: int):
 
 @router.post("/api/invoices")
 def create_invoice(data: InvoiceCreate):
-    emitter_ruc = (data.emitter_ruc or "20603462476").strip()
+    emitter_ruc = (data.emitter_ruc or "").strip() or "20603462476"
     if data.doc_type == "01":
         serie = "F001"
     elif data.doc_type == "03":
@@ -510,11 +510,16 @@ def validate_invoice_sunat_rest(invoice_id: int):
         if not inv:
             raise HTTPException(status_code=404, detail="Comprobante no encontrado.")
         cfg = _get_sunat_direct_settings(conn)
+        emitter_ruc = (inv["emitter_ruc"] or cfg["emitter_ruc"]).strip() or cfg["emitter_ruc"]
+        if emitter_ruc != cfg["emitter_ruc"]:
+            cl = conn.execute("SELECT ruc FROM clients WHERE ruc = ?", (emitter_ruc,)).fetchone()
+            if cl and cl["ruc"]:
+                emitter_ruc = cl["ruc"].strip()
         # Convertir YYYY-MM-DD a DD/MM/YYYY esperado por validarcomprobante
         parts = str(inv["issue_date"]).split("-")
         fecha_fmt = f"{parts[2]}/{parts[1]}/{parts[0]}" if len(parts) == 3 else str(inv["issue_date"])
         payload = {
-            "numRuc": cfg["emitter_ruc"],
+            "numRuc": emitter_ruc,
             "codComp": inv["doc_type"],
             "numeroSerie": inv["serie"],
             "numero": int(inv["correlative"]),

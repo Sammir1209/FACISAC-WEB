@@ -8,13 +8,18 @@ import uuid
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException, Query
 from pydantic import BaseModel
 
 from app.db import get_connection
 from app.services.mode_service import log_sunat_action, resolve_mode
 from app.state import RCE_JOBS
-from scripts.sunat_api_client import fetch_sire_rce_summary, get_sire_token
+from scripts.sunat_api_client import (
+    fetch_sire_rce_records,
+    fetch_sire_rce_summary,
+    fetch_sire_rvie_records,
+    get_sire_token,
+)
 from scripts.sunat_api_extractor import extract_or_create_sire_api_for_client
 from scripts.sunat_cpe_consultor import consultar_cpe_see_sol_for_client
 
@@ -41,6 +46,12 @@ class CpeConsultReq(BaseModel):
     tipo_consulta: str = "FE Emitidas"  # FE Emitidas | FE Recibidas | Boletas Emitidas | Boletas Recibidas
 
 
+class SireExtractReq(BaseModel):
+    period: Optional[str] = None
+    libro: Optional[str] = None
+    mode: Optional[str] = None
+
+
 def _mask_secret(val: str) -> str:
     s = (val or "").strip()
     if len(s) <= 8:
@@ -49,12 +60,23 @@ def _mask_secret(val: str) -> str:
 
 
 @router.get("/api/rapifac/clients-api-matrix")
-def get_clients_api_matrix():
+def get_clients_api_matrix(exclude_ruc: Optional[str] = Query(default=None)):
     """Retorna la matriz completa de clientes con el estado de sus credenciales API SUNAT y OAuth2."""
     conn = get_connection()
     try:
+        where_clauses = [
+            "c.is_active = 1",
+            "length(c.ruc) = 11",
+            "c.ruc NOT LIKE 'PROSP-%'",
+        ]
+        params: list = []
+        if exclude_ruc and exclude_ruc.strip():
+            where_clauses.append("c.ruc != ?")
+            params.append(exclude_ruc.strip())
+        where_sql = " AND ".join(where_clauses)
+
         rows = conn.execute(
-            """
+            f"""
             SELECT c.id, c.order_num, c.business_name, c.ruc, c.tax_regime,
                    c.sunat_user, c.sunat_pass, c.is_active,
                    a.label as api_label, a.client_id, a.client_secret,
@@ -62,9 +84,10 @@ def get_clients_api_matrix():
                    a.last_token_check, a.last_error, a.updated_at as api_updated_at
             FROM clients c
             LEFT JOIN sunat_api_config a ON c.ruc = a.ruc
-            WHERE c.is_active = 1 AND length(c.ruc) = 11 AND c.ruc NOT LIKE 'PROSP-%'
+            WHERE {where_sql}
             ORDER BY c.order_num ASC, c.business_name ASC
-            """
+            """,
+            tuple(params),
         ).fetchall()
 
         matrix = []
@@ -360,6 +383,236 @@ def get_client_sire_dashboard(ruc: str, period: str = "2026-11", mode: Optional[
             "rce_periods": sire_res.get("rce_periods", []),
             "rvie_periods": sire_res.get("rvie_periods", []),
             "summary": sire_res.get("summary"),
+        }
+    finally:
+        conn.close()
+
+
+def _upsert_sire_cache(conn, ruc: str, period: str, libro: str, payload: dict) -> None:
+    conn.execute(
+        """
+        INSERT INTO sire_proposals_cache (client_ruc, period, libro, summary_json, updated_at)
+        VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(client_ruc, period, libro) DO UPDATE SET
+            summary_json = excluded.summary_json,
+            updated_at = CURRENT_TIMESTAMP
+        """,
+        (ruc, period, libro, json.dumps(payload, ensure_ascii=False)),
+    )
+
+
+def _build_combined_sire_summary(rce_data: Optional[dict], rvie_data: Optional[dict]) -> Optional[dict]:
+    if not rce_data and not rvie_data:
+        return None
+    rtot = (rce_data or {}).get("totales") or {}
+    vtot = (rvie_data or {}).get("totales") or {}
+    rvie_base = float(vtot.get("total_base") or 0)
+    rvie_igv = float(vtot.get("igv") or 0)
+    rvie_tot = float(vtot.get("total_cp") or (rvie_base + rvie_igv))
+    rce_base = float(rtot.get("total_base") or 0)
+    rce_igv = float(rtot.get("total_igv") or 0)
+    rce_tot = float(rtot.get("total_cp") or (rce_base + rce_igv))
+    return {
+        "rvie_count": int((rvie_data or {}).get("count") or 0),
+        "rvie_base": round(rvie_base, 2),
+        "rvie_igv": round(rvie_igv, 2),
+        "rvie_total": round(rvie_tot, 2),
+        "rce_count": int((rce_data or {}).get("count") or 0),
+        "rce_base": round(rce_base, 2),
+        "rce_igv": round(rce_igv, 2),
+        "rce_total": round(rce_tot, 2),
+        "igv_resultante": round(rvie_igv - rce_igv, 2),
+    }
+
+
+@router.post("/api/rapifac/sire-extract/{ruc}")
+def extract_client_sire_books(
+    ruc: str,
+    period: str = Query(default="2026-11"),
+    libro: str = Query(default="ALL"),
+    mode: Optional[str] = Query(default=None),
+    body: Optional[SireExtractReq] = Body(default=None),
+):
+    """Extrae en vivo los registros completos RCE y/o RVIE desde SUNAT SIRE y los guarda en caché."""
+    effective_mode = body.mode if (body and body.mode is not None) else mode
+    effective_period = (body.period if (body and body.period) else period).strip()
+    effective_libro = (body.libro if (body and body.libro) else libro).strip().upper()
+
+    try:
+        exec_mode = resolve_mode(effective_mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    if effective_libro not in ("ALL", "RCE", "RVIE"):
+        raise HTTPException(status_code=400, detail="Parámetro 'libro' inválido. Valores permitidos: ALL, RCE, RVIE.")
+
+    ruc_clean = ruc.strip()
+    period_yyyymm = effective_period.replace("-", "")
+
+    conn = get_connection()
+    try:
+        client = conn.execute("SELECT * FROM clients WHERE ruc = ?", (ruc_clean,)).fetchone()
+        if not client:
+            raise HTTPException(status_code=404, detail="Cliente no encontrado.")
+
+        api_cfg = conn.execute("SELECT * FROM sunat_api_config WHERE ruc = ?", (ruc_clean,)).fetchone()
+        if not api_cfg or not api_cfg["client_id"] or not api_cfg["client_secret"]:
+            raise HTTPException(
+                status_code=400,
+                detail="Este cliente no tiene credenciales API configuradas. Ve a Centro de APIs SUNAT.",
+            )
+
+        tok = get_sire_token(
+            api_cfg["client_id"],
+            api_cfg["client_secret"],
+            ruc_clean,
+            client["sunat_user"] or "",
+            client["sunat_pass"] or "",
+        )
+        if not tok.get("ok"):
+            log_sunat_action(
+                conn,
+                client["id"],
+                f"SIRE_EXTRACT_{effective_libro}",
+                "ERROR",
+                f"Error OAuth2 SUNAT ({effective_period}): {tok.get('error')}",
+                ruc=ruc_clean,
+            )
+            conn.commit()
+            raise HTTPException(status_code=502, detail=f"Error OAuth2 SUNAT para {ruc_clean}: {tok.get('error')}")
+
+        access_token = tok["data"]["access_token"]
+
+        rce_out = None
+        rvie_out = None
+        if effective_libro in ("ALL", "RCE"):
+            rce_res = fetch_sire_rce_records(access_token, period_yyyymm)
+            if not rce_res.get("ok"):
+                if effective_libro == "RCE":
+                    raise HTTPException(status_code=502, detail=f"Error extrayendo RCE SIRE: {rce_res.get('error')}")
+                rce_out = {
+                    "ok": False,
+                    "error": rce_res.get("error"),
+                    "count": 0,
+                    "inconsistent_count": 0,
+                    "totales": {},
+                    "records": [],
+                }
+            else:
+                rce_out = {
+                    "ok": True,
+                    "count": rce_res.get("count", 0),
+                    "inconsistent_count": rce_res.get("inconsistent_count", 0),
+                    "totales": rce_res.get("totales", {}),
+                    "records": rce_res.get("records", []),
+                }
+                _upsert_sire_cache(conn, ruc_clean, effective_period, "RCE", rce_out)
+
+        if effective_libro in ("ALL", "RVIE"):
+            rvie_res = fetch_sire_rvie_records(access_token, period_yyyymm)
+            if not rvie_res.get("ok"):
+                if effective_libro == "RVIE":
+                    raise HTTPException(status_code=502, detail=f"Error extrayendo RVIE SIRE: {rvie_res.get('error')}")
+                rvie_out = {
+                    "ok": False,
+                    "error": rvie_res.get("error"),
+                    "count": 0,
+                    "totales": {},
+                    "records": [],
+                }
+            else:
+                rvie_out = {
+                    "ok": True,
+                    "count": rvie_res.get("count", 0),
+                    "totales": rvie_res.get("totales", {}),
+                    "records": rvie_res.get("records", []),
+                }
+                _upsert_sire_cache(conn, ruc_clean, effective_period, "RVIE", rvie_out)
+
+        if effective_libro == "ALL" and (rce_out and not rce_out.get("ok")) and (rvie_out and not rvie_out.get("ok")):
+            raise HTTPException(
+                status_code=502,
+                detail=f"Error extrayendo RCE y RVIE: {rce_out.get('error')} | {rvie_out.get('error')}",
+            )
+
+        summary_res = fetch_sire_rce_summary(access_token, period_yyyymm)
+        summary_data = summary_res.get("summary") if summary_res.get("ok") else None
+        if summary_data is None:
+            summary_data = _build_combined_sire_summary(
+                rce_out if (rce_out and rce_out.get("ok")) else None,
+                rvie_out if (rvie_out and rvie_out.get("ok")) else None,
+            )
+
+        rce_cnt = (rce_out or {}).get("count", 0)
+        rvie_cnt = (rvie_out or {}).get("count", 0)
+        log_sunat_action(
+            conn,
+            client["id"],
+            f"SIRE_EXTRACT_{effective_libro}",
+            "OK",
+            f"Extracción SIRE {effective_libro} ({effective_period}): RCE={rce_cnt} regs, RVIE={rvie_cnt} regs",
+            ruc=ruc_clean,
+        )
+        conn.commit()
+
+        return {
+            "ok": True,
+            "mode": exec_mode,
+            "ruc": ruc_clean,
+            "period": effective_period,
+            "libro": effective_libro,
+            "rce": rce_out,
+            "rvie": rvie_out,
+            "summary": summary_data,
+            "rce_periods": summary_res.get("rce_periods", []) if summary_res.get("ok") else [],
+            "rvie_periods": summary_res.get("rvie_periods", []) if summary_res.get("ok") else [],
+        }
+    finally:
+        conn.close()
+
+
+@router.get("/api/rapifac/sire-cache/{ruc}")
+def get_client_sire_cache(ruc: str, period: str = Query(default="2026-11")):
+    """Retorna la extracción RCE/RVIE almacenada en sire_proposals_cache para el RUC y periodo."""
+    ruc_clean = ruc.strip()
+    period_clean = period.strip()
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT libro, summary_json, updated_at
+            FROM sire_proposals_cache
+            WHERE client_ruc = ? AND period = ?
+            """,
+            (ruc_clean, period_clean),
+        ).fetchall()
+
+        rce_cached = None
+        rvie_cached = None
+        latest_updated = ""
+        for row in rows:
+            libro = (row["libro"] or "").upper()
+            try:
+                parsed = json.loads(row["summary_json"] or "{}")
+            except Exception:
+                parsed = {}
+            upd = str(row["updated_at"] or "")
+            if upd > latest_updated:
+                latest_updated = upd
+            if libro == "RCE":
+                rce_cached = parsed
+            elif libro == "RVIE":
+                rvie_cached = parsed
+
+        return {
+            "ok": True,
+            "ruc": ruc_clean,
+            "period": period_clean,
+            "cached": bool(rce_cached or rvie_cached),
+            "rce": rce_cached,
+            "rvie": rvie_cached,
+            "summary": _build_combined_sire_summary(rce_cached, rvie_cached),
+            "updated_at": latest_updated,
         }
     finally:
         conn.close()

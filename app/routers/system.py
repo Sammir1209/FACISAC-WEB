@@ -1,23 +1,23 @@
 """System routes: home page, evidences, Excel export, dashboard, and execution mode."""
 
+import json
 import os
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from typing import Optional
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import FileResponse, JSONResponse
 
 from app.db import get_connection
 from app.schemas import SystemModeUpdate
 from app.services.mode_service import get_mode, set_mode
-from app.state import EVIDENCIAS_DIR, EXPORTS_DIR, TEMPLATES_DIR, normalize_due_date
+from app.state import EVIDENCIAS_DIR, EXPORTS_DIR, normalize_due_date
 from scripts.export_excel import generate_facisac_excel
 
 router = APIRouter(tags=["system"])
 
 
-@router.get("/", response_class=HTMLResponse)
+@router.get("/")
 def home():
-    html_path = os.path.join(TEMPLATES_DIR, "index.html")
-    with open(html_path, "r", encoding="utf-8") as f:
-        return HTMLResponse(content=f.read())
+    return {"service": "FACISAC-WEB API", "status": "ok", "frontend": "Next.js"}
 
 
 @router.get("/evidencias/{filename}")
@@ -43,37 +43,88 @@ def export_excel():
 
 
 @router.get("/api/dashboard")
-def get_dashboard(period: str = "2026-11"):
+def get_dashboard(
+    period: str = "2026-11",
+    exclude_ruc: Optional[str] = Query(default=None),
+):
+    excl = (exclude_ruc or "").strip()
     conn = get_connection()
     try:
-        total_clients = conn.execute("SELECT COUNT(*) FROM clients WHERE is_active = 1").fetchone()[0]
-        inactive_clients = conn.execute("SELECT COUNT(*) FROM clients WHERE is_active = 0").fetchone()[0]
-        afp_clients = conn.execute("SELECT COUNT(*) FROM clients WHERE is_active = 1 AND has_afp = 1").fetchone()[0]
+        if excl:
+            total_clients = conn.execute(
+                "SELECT COUNT(*) FROM clients WHERE is_active = 1 AND ruc != ?",
+                (excl,),
+            ).fetchone()[0]
+            inactive_clients = conn.execute(
+                "SELECT COUNT(*) FROM clients WHERE is_active = 0 AND ruc != ?",
+                (excl,),
+            ).fetchone()[0]
+            afp_clients = conn.execute(
+                "SELECT COUNT(*) FROM clients WHERE is_active = 1 AND has_afp = 1 AND ruc != ?",
+                (excl,),
+            ).fetchone()[0]
+            total_income = conn.execute(
+                "SELECT COALESCE(SUM(monthly_fee), 0) FROM clients WHERE is_active = 1 AND ruc != ?",
+                (excl,),
+            ).fetchone()[0]
+            regimes = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT tax_regime as regime, COUNT(*) as count FROM clients WHERE is_active = 1 AND ruc != ? GROUP BY tax_regime ORDER BY count DESC",
+                    (excl,),
+                ).fetchall()
+            ]
+            rows = conn.execute(
+                """
+                SELECT c.id, c.has_afp, c.last_digit,
+                       COALESCE(m.sire_status, 'PENDIENTE') as sire_status,
+                       COALESCE(m.pdt_status, 'PENDIENTE') as pdt_status
+                FROM clients c
+                LEFT JOIN monthly_compliance m ON c.id = m.client_id AND m.period = ?
+                WHERE c.is_active = 1 AND c.ruc != ?
+                """,
+                (period, excl),
+            ).fetchall()
+            digit_counts = {
+                str(r["last_digit"]): r["cnt"]
+                for r in conn.execute(
+                    "SELECT last_digit, COUNT(*) as cnt FROM clients WHERE is_active = 1 AND ruc != ? GROUP BY last_digit",
+                    (excl,),
+                ).fetchall()
+            }
+        else:
+            total_clients = conn.execute("SELECT COUNT(*) FROM clients WHERE is_active = 1").fetchone()[0]
+            inactive_clients = conn.execute("SELECT COUNT(*) FROM clients WHERE is_active = 0").fetchone()[0]
+            afp_clients = conn.execute("SELECT COUNT(*) FROM clients WHERE is_active = 1 AND has_afp = 1").fetchone()[0]
+            total_income = conn.execute("SELECT COALESCE(SUM(monthly_fee), 0) FROM clients WHERE is_active = 1").fetchone()[0]
+            regimes = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT tax_regime as regime, COUNT(*) as count FROM clients WHERE is_active = 1 GROUP BY tax_regime ORDER BY count DESC"
+                ).fetchall()
+            ]
+            rows = conn.execute(
+                """
+                SELECT c.id, c.has_afp, c.last_digit,
+                       COALESCE(m.sire_status, 'PENDIENTE') as sire_status,
+                       COALESCE(m.pdt_status, 'PENDIENTE') as pdt_status
+                FROM clients c
+                LEFT JOIN monthly_compliance m ON c.id = m.client_id AND m.period = ?
+                WHERE c.is_active = 1
+                """,
+                (period,),
+            ).fetchall()
+            digit_counts = {
+                str(r["last_digit"]): r["cnt"]
+                for r in conn.execute(
+                    "SELECT last_digit, COUNT(*) as cnt FROM clients WHERE is_active = 1 GROUP BY last_digit"
+                ).fetchall()
+            }
+
         prospects_count = conn.execute("SELECT COUNT(*) FROM prospects").fetchone()[0]
         rce_evidences = conn.execute("SELECT COUNT(*) FROM rce_edits").fetchone()[0]
-
-        total_income = conn.execute("SELECT COALESCE(SUM(monthly_fee), 0) FROM clients WHERE is_active = 1").fetchone()[0]
         total_expenses = conn.execute("SELECT COALESCE(SUM(amount), 0) FROM expense_items").fetchone()[0]
         net_savings = float(total_income) - float(total_expenses)
-
-        regimes = [
-            dict(r)
-            for r in conn.execute(
-                "SELECT tax_regime as regime, COUNT(*) as count FROM clients WHERE is_active = 1 GROUP BY tax_regime ORDER BY count DESC"
-            ).fetchall()
-        ]
-
-        rows = conn.execute(
-            """
-            SELECT c.id, c.has_afp, c.last_digit,
-                   COALESCE(m.sire_status, 'PENDIENTE') as sire_status,
-                   COALESCE(m.pdt_status, 'PENDIENTE') as pdt_status
-            FROM clients c
-            LEFT JOIN monthly_compliance m ON c.id = m.client_id AND m.period = ?
-            WHERE c.is_active = 1
-            """,
-            (period,),
-        ).fetchall()
 
         clients_complete = sum(
             1
@@ -86,13 +137,6 @@ def get_dashboard(period: str = "2026-11"):
             "SELECT category, last_digit, due_date FROM tax_deadlines WHERE period = ? ORDER BY last_digit ASC",
             (period,),
         ).fetchall()
-
-        digit_counts = {
-            str(r["last_digit"]): r["cnt"]
-            for r in conn.execute(
-                "SELECT last_digit, COUNT(*) as cnt FROM clients WHERE is_active = 1 GROUP BY last_digit"
-            ).fetchall()
-        }
 
         schedule_map = {}
         for d in deadlines_raw:
@@ -124,13 +168,14 @@ def get_dashboard(period: str = "2026-11"):
                 SUM(CASE WHEN doc_type = '01' THEN 1 ELSE 0 END) as facturas_count,
                 SUM(CASE WHEN doc_type = '03' THEN 1 ELSE 0 END) as boletas_count
             FROM invoices
+            WHERE emitter_ruc = '20603462476'
             """
         ).fetchone()
 
         recent_invs = [
             dict(r)
             for r in conn.execute(
-                "SELECT id, doc_type, serie, correlative, client_ruc, client_name, issue_date, total, status, currency FROM invoices ORDER BY id DESC LIMIT 6"
+                "SELECT id, doc_type, serie, correlative, client_ruc, client_name, issue_date, total, status, currency FROM invoices WHERE emitter_ruc = '20603462476' ORDER BY id DESC LIMIT 6"
             ).fetchall()
         ]
     finally:
@@ -522,7 +567,9 @@ def consultar_documento(doc_number: str):
         row = conn.execute("SELECT * FROM clients WHERE ruc = ?", (doc,)).fetchone()
         if row:
             local_client = dict(row)
-        for r in conn.execute("SELECT key, value FROM app_settings WHERE key LIKE 'emitter_%' OR key = 'sunat_consulta_token'").fetchall():
+        for r in conn.execute(
+            "SELECT key, value FROM app_settings WHERE (key LIKE 'emitter_%' AND key NOT LIKE 'emitter_profile:%') OR key = 'sunat_consulta_token'"
+        ).fetchall():
             if r["key"] == "sunat_consulta_token":
                 consulta_token = r["value"]
             else:
@@ -696,10 +743,12 @@ def consultar_documento(doc_number: str):
     }
 
 
-# ==================== CONFIGURACIÓN DEL EMISOR (FACISAC) ====================
+# ==================== CONFIGURACIÓN DEL EMISOR (FACISAC Y CLIENTES AISLADOS) ====================
+
+FACISAC_RUC = "20603462476"
 
 DEFAULT_EMITTER_CONFIG = {
-    "emitter_ruc": "20603462476",
+    "emitter_ruc": FACISAC_RUC,
     "emitter_name": "FACI SERVICIOS GENERALES & CONTRATISTAS S.A.C.",
     "emitter_commercial_name": "ESTUDIO CONTABLE FACISAC — ASESORÍA TRIBUTARIA Y LABORAL",
     "emitter_address": "Jr. La Punta Nro 707, Juanjuí, Mariscal Cáceres, San Martín",
@@ -711,36 +760,135 @@ DEFAULT_EMITTER_CONFIG = {
 }
 
 
-@router.get("/api/emitter-config")
-def get_emitter_config():
-    """Obtener la configuración completa de la empresa emisora para boletas/facturas."""
-    conn = get_connection()
-    try:
-        rows = conn.execute("SELECT key, value FROM app_settings WHERE key LIKE 'emitter_%'").fetchall()
+def _load_emitter_config(conn, ruc: Optional[str] = None) -> dict:
+    target_ruc = (ruc or "").strip() or FACISAC_RUC
+    if target_ruc == FACISAC_RUC:
+        rows = conn.execute(
+            "SELECT key, value FROM app_settings WHERE key LIKE 'emitter_%' AND key NOT LIKE 'emitter_profile:%'"
+        ).fetchall()
         config = dict(DEFAULT_EMITTER_CONFIG)
         for r in rows:
             config[r["key"]] = r["value"]
+        config["emitter_ruc"] = FACISAC_RUC
         return config
+
+    cl = conn.execute("SELECT business_name, ruc FROM clients WHERE ruc = ?", (target_ruc,)).fetchone()
+    config = {
+        "emitter_ruc": target_ruc,
+        "emitter_name": cl["business_name"] if cl else "",
+        "emitter_commercial_name": "",
+        "emitter_address": "",
+        "emitter_phone": "",
+        "emitter_email": "",
+        "emitter_website": "",
+        "emitter_show_bank_accounts": "0",
+        "emitter_logo_url": "",
+    }
+    row = conn.execute(
+        "SELECT value FROM app_settings WHERE key = ?",
+        (f"emitter_profile:{target_ruc}",),
+    ).fetchone()
+    if row and row["value"]:
+        try:
+            saved = json.loads(row["value"])
+            if isinstance(saved, dict):
+                for k, v in saved.items():
+                    if k.startswith("emitter_") and not k.startswith("emitter_profile:") and v is not None:
+                        config[k] = str(v)
+        except Exception:
+            pass
+    config["emitter_ruc"] = target_ruc
+    return config
+
+
+@router.get("/api/facisac/company")
+def get_facisac_company():
+    """Retorna el registro de FACISAC (20603462476) junto con su configuración de emisor."""
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT * FROM clients WHERE ruc = ?", (FACISAC_RUC,)).fetchone()
+        if not row:
+            raise HTTPException(
+                status_code=404,
+                detail="Empresa FACISAC (20603462476) no encontrada en la base de datos.",
+            )
+        company = dict(row)
+        rce_row = conn.execute(
+            "SELECT COUNT(*) FROM rce_edits WHERE client_id = ?",
+            (company["id"],),
+        ).fetchone()
+        company["rce_count"] = rce_row[0] if rce_row else 0
+        emitter_config = _load_emitter_config(conn, FACISAC_RUC)
+        api_row = conn.execute(
+            "SELECT * FROM sunat_api_config WHERE ruc = ?",
+            (FACISAC_RUC,),
+        ).fetchone()
+        api_dict = dict(api_row) if api_row else {}
+        return {
+            "ok": True,
+            "company": company,
+            "emitter_config": emitter_config,
+            "api_status": {
+                "has_sol": bool((company.get("sunat_user") or "").strip() and (company.get("sunat_pass") or "").strip()),
+                "has_api": bool((api_dict.get("client_id") or "").strip() and (api_dict.get("client_secret") or "").strip()),
+                "oauth_status": api_dict.get("oauth_status") or "PENDIENTE",
+                "app_name": api_dict.get("app_name") or "",
+                "client_id": api_dict.get("client_id") or "",
+                "last_token_check": api_dict.get("last_token_check") or "",
+                "last_error": api_dict.get("last_error") or "",
+            },
+        }
+    finally:
+        conn.close()
+
+
+@router.get("/api/emitter-config")
+def get_emitter_config(ruc: Optional[str] = Query(default=None)):
+    """Obtener la configuración completa de la empresa emisora para boletas/facturas (aislada por RUC)."""
+    conn = get_connection()
+    try:
+        return _load_emitter_config(conn, ruc)
     finally:
         conn.close()
 
 
 @router.post("/api/emitter-config")
-def save_emitter_config(data: dict):
-    """Guardar o actualizar los datos del emisor de comprobantes."""
+def save_emitter_config(data: dict, ruc: Optional[str] = Query(default=None)):
+    """Guardar o actualizar los datos del emisor de comprobantes (aislado por RUC)."""
+    target_ruc = (
+        (ruc or "").strip()
+        or str(data.get("ruc") or "").strip()
+        or str(data.get("emitter_ruc") or "").strip()
+        or FACISAC_RUC
+    )
     conn = get_connection()
     try:
-        for k, v in data.items():
-            if k.startswith("emitter_"):
-                conn.execute(
-                    """
-                    INSERT INTO app_settings (key, value) VALUES (?, ?)
-                    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP
-                    """,
-                    (k, str(v).strip()),
-                )
+        if target_ruc == FACISAC_RUC:
+            for k, v in data.items():
+                if k.startswith("emitter_") and not k.startswith("emitter_profile:"):
+                    conn.execute(
+                        """
+                        INSERT INTO app_settings (key, value) VALUES (?, ?)
+                        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP
+                        """,
+                        (k, "" if v is None else str(v).strip()),
+                    )
+        else:
+            profile = _load_emitter_config(conn, target_ruc)
+            for k, v in data.items():
+                if k.startswith("emitter_") and not k.startswith("emitter_profile:"):
+                    profile[k] = "" if v is None else str(v).strip()
+            profile["emitter_ruc"] = target_ruc
+            setting_key = f"emitter_profile:{target_ruc}"
+            conn.execute(
+                """
+                INSERT INTO app_settings (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP
+                """,
+                (setting_key, json.dumps(profile, ensure_ascii=False)),
+            )
         conn.commit()
-        return {"ok": True, "message": "Datos de emisión guardados correctamente."}
+        return {"ok": True, "ruc": target_ruc, "message": "Datos de emisión guardados correctamente."}
     finally:
         conn.close()
 

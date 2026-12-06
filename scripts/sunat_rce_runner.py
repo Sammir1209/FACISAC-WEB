@@ -5,6 +5,7 @@ Se ejecuta en modo visible (headless=False) para que el contador vea el avance e
 
 import asyncio
 import concurrent.futures
+import json
 import os
 import sys
 from datetime import datetime
@@ -36,45 +37,169 @@ def _parse_amount(val: str) -> float:
         return 0.0
 
 
-def _find_next_taxed_row(app_frame, processed_cars: set) -> dict | None:
-    """Escanea la página actual de Propuesta del RCE y retorna la primera fila con BI Gravado DG o IGV/IPM DG > 0."""
-    return app_frame.evaluate(
-        """(processedList) => {
-            const processed = new Set(processedList || []);
-            const headerRows = Array.from(document.querySelectorAll('table thead tr'));
-            const colHeaders = headerRows.length ? Array.from(headerRows[headerRows.length - 1].querySelectorAll('th')).map(th => th.innerText.trim()) : [];
-            const idxBiDg = colHeaders.findIndex(h => h === 'BI Gravado DG');
-            const idxIgvDg = colHeaders.findIndex(h => h === 'IGV/IPM DG');
-            const idxCar = colHeaders.findIndex(h => h === 'CAR SUNAT');
-            const idxSerie = colHeaders.findIndex(h => h.includes('Serie'));
-            const idxNro = colHeaders.findIndex(h => h.includes('Nro CP'));
-            if (idxBiDg === -1 || idxIgvDg === -1) return { error: 'missing_cols', headers: colHeaders };
+def _get_monto(rec: dict, *keys: str) -> float:
+    """Lee un monto desde rec['montos'][k] o rec[k], probando variantes de nombres SUNAT."""
+    montos = rec.get("montos") if isinstance(rec.get("montos"), dict) else {}
+    for k in keys:
+        val = montos.get(k)
+        if val is not None and val != "":
+            try:
+                return float(val)
+            except (TypeError, ValueError):
+                pass
+    for k in keys:
+        val = rec.get(k)
+        if val is not None and val != "":
+            try:
+                return float(val)
+            except (TypeError, ValueError):
+                pass
+    return 0.0
 
-            const rows = Array.from(document.querySelectorAll('table tbody tr'));
-            for (let i = 0; i < rows.length; i++) {
-                const cells = Array.from(rows[i].querySelectorAll('td'));
-                if (cells.length <= Math.max(idxBiDg, idxIgvDg)) continue;
-                const biVal = parseFloat((cells[idxBiDg].innerText || '0').replace(/,/g, '').trim()) || 0;
-                const igvVal = parseFloat((cells[idxIgvDg].innerText || '0').replace(/,/g, '').trim()) || 0;
-                const car = idxCar !== -1 && cells[idxCar] ? cells[idxCar].innerText.trim() : `row_${i}`;
-                if ((Math.abs(biVal) > 0.0001 || Math.abs(igvVal) > 0.0001) && !processed.has(car)) {
-                    return {
-                        rowIndex: i,
-                        car,
-                        serie: idxSerie !== -1 && cells[idxSerie] ? cells[idxSerie].innerText.trim() : '',
-                        nro: idxNro !== -1 && cells[idxNro] ? cells[idxNro].innerText.trim() : '',
-                        bi_dg: biVal,
-                        igv_dg: igvVal,
-                    };
-                }
-            }
-            return null;
-        }""",
-        list(processed_cars),
+
+def validate_rce_bi_igv_consistency(bi_dg: float, igv_dg: float) -> tuple[bool, str | None]:
+    """Valida consistencia entre Base Imponible DG e IGV/IPM DG antes de trasladar a No Gravado."""
+    # Regla 1: IGV presente sin BI
+    if abs(igv_dg) > 0.0001 and abs(bi_dg) <= 0.0001:
+        return False, "IGV_SIN_BI: IGV presente sin Base Imponible (BI=0)"
+
+    # Regla 2: BI Gravada DG presente sin IGV (umbral 0.05 evita falsos positivos por redondeo)
+    if abs(bi_dg) > 0.05 and abs(igv_dg) <= 0.0001:
+        return False, "BI_SIN_IGV: Base Imponible Gravada sin IGV (IGV=0)"
+
+    # Regla 3: Signos opuestos
+    if (bi_dg > 0.0001 and igv_dg < -0.0001) or (bi_dg < -0.0001 and igv_dg > 0.0001):
+        return False, "SIGNO_INCONSISTENTE: BI e IGV tienen signos opuestos"
+
+    # Regla 4: Proporción IGV/BI anómala
+    if 0.0001 < abs(bi_dg) < 1.0:
+        if abs(igv_dg) > max(0.25, abs(bi_dg) * 0.25):
+            return (
+                False,
+                f"RATIO_IGV_ANOMALO: IGV ({igv_dg:.2f}) desproporcionado para BI sub-unitaria ({bi_dg:.2f})",
+            )
+    elif abs(bi_dg) >= 1.0:
+        ratio = abs(igv_dg) / abs(bi_dg)
+        if ratio < 0.05 or ratio > 0.25:
+            return (
+                False,
+                f"RATIO_IGV_ANOMALO: Proporción IGV/BI ({ratio:.2%}) fuera de rango válido (10%-18%)",
+            )
+
+    return True, None
+
+
+def _record_flagged_doc(job_state: dict, doc_info: dict, flagged_cars: set | None = None) -> None:
+    """Registra un comprobante inconsistente en job_state para revisión manual sin modificar SUNAT."""
+    flagged_docs = job_state.setdefault("flagged_docs", [])
+    flagged_cars_list = job_state.setdefault("flagged_cars", [])
+    car = str(doc_info.get("car") or "").strip()
+
+    already_recorded = bool(car) and (
+        car in flagged_cars_list or any(str(d.get("car") or "").strip() == car for d in flagged_docs)
     )
+    if not already_recorded:
+        flagged_docs.append(doc_info)
+        if car:
+            flagged_cars_list.append(car)
+            if flagged_cars is not None:
+                flagged_cars.add(car)
+        job_state["flagged_count"] = len(flagged_docs)
+        job_state["needs_review"] = True
+        label = f"{doc_info.get('serie', '')}-{doc_info.get('nro', '')}".strip("-") or car or "SIN_ID"
+        msg = (
+            f"[REVISIÓN MANUAL] Comprobante {label} (CAR: {car or '-'}) detenido sin modificar SUNAT | "
+            f"BI: {float(doc_info.get('bi_dg', 0) or 0):+.2f}, IGV: {float(doc_info.get('igv_dg', 0) or 0):+.2f} | "
+            f"{doc_info.get('reason', '')}"
+        )
+        job_state.setdefault("logs", []).append(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}")
+    elif car and flagged_cars is not None:
+        flagged_cars.add(car)
 
 
-def _edit_modal_move_to_no_grav(app_frame, page) -> bool:
+def _find_next_taxed_row(
+    app_frame,
+    processed_cars: set,
+    flagged_cars: set | None = None,
+    job_state: dict | None = None,
+) -> dict | None:
+    """Escanea la página actual de Propuesta del RCE y retorna la primera fila válida con BI Gravado DG o IGV/IPM DG > 0."""
+    seen_this_call: set[str] = set()
+    while True:
+        skip_cars = list(set(processed_cars) | set(flagged_cars or ()))
+        row = app_frame.evaluate(
+            """(skipList) => {
+                const skip = new Set(skipList || []);
+                const headerRows = Array.from(document.querySelectorAll('table thead tr'));
+                const colHeaders = headerRows.length ? Array.from(headerRows[headerRows.length - 1].querySelectorAll('th')).map(th => th.innerText.trim()) : [];
+                const idxBiDg = colHeaders.findIndex(h => h === 'BI Gravado DG');
+                const idxIgvDg = colHeaders.findIndex(h => h === 'IGV/IPM DG');
+                const idxCar = colHeaders.findIndex(h => h === 'CAR SUNAT');
+                const idxSerie = colHeaders.findIndex(h => h.includes('Serie'));
+                const idxNro = colHeaders.findIndex(h => h.includes('Nro CP'));
+                if (idxBiDg === -1 || idxIgvDg === -1) return { error: 'missing_cols', headers: colHeaders };
+
+                const rows = Array.from(document.querySelectorAll('table tbody tr'));
+                for (let i = 0; i < rows.length; i++) {
+                    const cells = Array.from(rows[i].querySelectorAll('td'));
+                    if (cells.length <= Math.max(idxBiDg, idxIgvDg)) continue;
+                    const biVal = parseFloat((cells[idxBiDg].innerText || '0').replace(/,/g, '').trim()) || 0;
+                    const igvVal = parseFloat((cells[idxIgvDg].innerText || '0').replace(/,/g, '').trim()) || 0;
+                    const car = idxCar !== -1 && cells[idxCar] ? cells[idxCar].innerText.trim() : `row_${i}`;
+                    if ((Math.abs(biVal) > 0.0001 || Math.abs(igvVal) > 0.0001) && !skip.has(car)) {
+                        return {
+                            rowIndex: i,
+                            car,
+                            serie: idxSerie !== -1 && cells[idxSerie] ? cells[idxSerie].innerText.trim() : '',
+                            nro: idxNro !== -1 && cells[idxNro] ? cells[idxNro].innerText.trim() : '',
+                            bi_dg: biVal,
+                            igv_dg: igvVal,
+                        };
+                    }
+                }
+                return null;
+            }""",
+            skip_cars,
+        )
+        if not row or row.get("error"):
+            return row
+
+        car = str(row.get("car") or f"row_{row.get('rowIndex', '')}")
+        if car in seen_this_call:
+            return None
+        seen_this_call.add(car)
+
+        bi_dg = float(row.get("bi_dg", 0) or 0)
+        igv_dg = float(row.get("igv_dg", 0) or 0)
+        is_valid, reason = validate_rce_bi_igv_consistency(bi_dg, igv_dg)
+        if is_valid:
+            return row
+
+        processed_cars.add(car)
+        if flagged_cars is not None:
+            flagged_cars.add(car)
+        if job_state is not None:
+            _record_flagged_doc(
+                job_state,
+                {
+                    "car": car,
+                    "serie": str(row.get("serie") or ""),
+                    "nro": str(row.get("nro") or ""),
+                    "bi_dg": round(bi_dg, 2),
+                    "igv_dg": round(igv_dg, 2),
+                    "reason": reason,
+                    "source": "UI_TABLE",
+                },
+                flagged_cars=flagged_cars,
+            )
+
+
+def _edit_modal_move_to_no_grav(
+    app_frame,
+    page,
+    job_state: dict | None = None,
+    doc_meta: dict | None = None,
+) -> bool:
     """Traslada Base Imp Dest Grav e IGV/IPM Dest Grav hacia Dest No Grav, guarda y confirma."""
     modal = app_frame.locator("ngb-modal-window").last
     modal.locator("#mtoBIGravadaDG").wait_for(state="visible", timeout=10000)
@@ -85,6 +210,28 @@ def _edit_modal_move_to_no_grav(app_frame, page) -> bool:
     igv_dng = _parse_amount(modal.locator("#mtoIgvIpmDNG").input_value())
 
     if abs(bi_dg) <= 0.0001 and abs(igv_dg) <= 0.0001:
+        cancel_btn = modal.get_by_role("button", name="Cancelar").first
+        if cancel_btn.count() > 0:
+            cancel_btn.click()
+            page.wait_for_timeout(500)
+        return False
+
+    is_valid, reason = validate_rce_bi_igv_consistency(bi_dg, igv_dg)
+    if not is_valid:
+        if job_state is not None:
+            meta = doc_meta or {}
+            _record_flagged_doc(
+                job_state,
+                {
+                    "car": str(meta.get("car") or ""),
+                    "serie": str(meta.get("serie") or ""),
+                    "nro": str(meta.get("nro") or ""),
+                    "bi_dg": round(bi_dg, 2),
+                    "igv_dg": round(igv_dg, 2),
+                    "reason": reason,
+                    "source": "UI_MODAL",
+                },
+            )
         cancel_btn = modal.get_by_role("button", name="Cancelar").first
         if cancel_btn.count() > 0:
             cancel_btn.click()
@@ -153,11 +300,18 @@ def _fmt_num(val: float) -> str:
 
 
 def _build_rce_put_payload(rec: dict, per_tributario: str) -> dict:
-    montos = rec.get("montos") or {}
-    bi_dg = float(montos.get("mtoBIGravadaDG", 0) or 0)
-    igv_dg = float(montos.get("mtoIgvIpmDG", 0) or 0)
-    bi_dng = float(montos.get("mtoBIGravadaDNG", 0) or 0)
-    igv_dng = float(montos.get("mtoIgvIpmDNG", 0) or 0)
+    bi_dg = _get_monto(rec, "mtoBIGravadaDG")
+    igv_dg = _get_monto(rec, "mtoIgvIpmDG", "mtoIGVDG")
+    bi_dng = _get_monto(rec, "mtoBIGravadaDNG")
+    igv_dng = _get_monto(rec, "mtoIgvIpmDNG", "mtoIGVDNG")
+    bi_dgng = _get_monto(rec, "mtoBIGravadaDGNG")
+    igv_dgng = _get_monto(rec, "mtoIgvIpmDGNG", "mtoIGVDGNG")
+    val_adq_ng = _get_monto(rec, "mtoValorAdqNG")
+    mto_isc = _get_monto(rec, "mtoISC", "mtoIsc")
+    mto_icbp = _get_monto(rec, "mtoIcbp")
+    mto_imb = _get_monto(rec, "mtoIMB")
+    mto_otros = _get_monto(rec, "mtoOtrosTrib")
+    mto_total = _get_monto(rec, "mtoTotalCp", "mtoTotalCP")
 
     new_bi_dng = _fmt_num(bi_dng + bi_dg)
     new_igv_dng = _fmt_num(igv_dng + igv_dg)
@@ -198,7 +352,7 @@ def _build_rce_put_payload(rec: dict, per_tributario: str) -> dict:
         "numDocIdentidad": rec.get("numDocIdentidadProveedor"),
         "nomRazonSocialCliente": rec.get("nomRazonSocialProveedor"),
         "codIdProyecto": rec.get("codIdProyecto"),
-        "mtoIMB": montos.get("mtoIMB", 0) or 0,
+        "mtoIMB": mto_imb,
         "codMoneda": rec.get("codMoneda") or "PEN",
         "codBbss": rec.get("codBbss") if rec.get("codBbss") is not None else "",
         "numCarIndIE": rec.get("numCarIndIE"),
@@ -220,29 +374,29 @@ def _build_rce_put_payload(rec: dict, per_tributario: str) -> dict:
         "montos": {
             "mtoBIGravadaDG": "0.00",
             "mtoIGVDG": "0.00",
-            "mtoBIGravadaDGNG": montos.get("mtoBIGravadaDGNG", 0) or 0,
-            "mtoIGVDGNG": montos.get("mtoIgvIpmDGNG", 0) or 0,
+            "mtoBIGravadaDGNG": bi_dgng,
+            "mtoIGVDGNG": igv_dgng,
             "mtoBIGravadaDNG": new_bi_dng,
             "mtoIGVDNG": new_igv_dng,
-            "mtoValorAdqNG": montos.get("mtoValorAdqNG", 0) or 0,
-            "mtoIsc": montos.get("mtoISC", 0) or 0,
-            "mtoIcbp": montos.get("mtoIcbp", 0) or 0,
-            "mtoIMB": montos.get("mtoIMB", 0) or 0,
-            "mtoOtrosTrib": montos.get("mtoOtrosTrib", 0) or 0,
-            "mtoTotalCp": montos.get("mtoTotalCp", 0) or 0,
+            "mtoValorAdqNG": val_adq_ng,
+            "mtoIsc": mto_isc,
+            "mtoIcbp": mto_icbp,
+            "mtoIMB": mto_imb,
+            "mtoOtrosTrib": mto_otros,
+            "mtoTotalCp": mto_total,
         },
         "camposLibres": campos_libres,
         "mtoBIGravadaDG": "0.00",
-        "mtoBIGravadaDGNG": montos.get("mtoBIGravadaDGNG", 0) or 0,
+        "mtoBIGravadaDGNG": bi_dgng,
         "mtoBIGravadaDNG": new_bi_dng,
         "mtoIGVDG": "0.00",
-        "mtoIGVDGNG": montos.get("mtoIgvIpmDGNG", 0) or 0,
+        "mtoIGVDGNG": igv_dgng,
         "mtoIGVDNG": new_igv_dng,
-        "mtoIcbp": montos.get("mtoIcbp", 0) or 0,
-        "mtoIsc": montos.get("mtoISC", 0) or 0,
-        "mtoOtrosTrib": montos.get("mtoOtrosTrib", 0) or 0,
-        "mtoTotalCp": montos.get("mtoTotalCp", 0) or 0,
-        "mtoValorAdqNG": montos.get("mtoValorAdqNG", 0) or 0,
+        "mtoIcbp": mto_icbp,
+        "mtoIsc": mto_isc,
+        "mtoOtrosTrib": mto_otros,
+        "mtoTotalCp": mto_total,
+        "mtoValorAdqNG": val_adq_ng,
     }
     return payload
 
@@ -284,9 +438,8 @@ async def _turbo_api_move_to_no_grav(
     )
     async def _put_edit(client: httpx.AsyncClient, sem: asyncio.Semaphore, rec: dict) -> bool:
         payload = _build_rce_put_payload(rec, per_tributario)
-        montos = rec.get("montos") or {}
-        bi_val = float(montos.get("mtoBIGravadaDG", 0) or 0)
-        igv_val = float(montos.get("mtoIgvIpmDG", 0) or 0)
+        bi_val = _get_monto(rec, "mtoBIGravadaDG")
+        igv_val = _get_monto(rec, "mtoIgvIpmDG", "mtoIGVDG")
         doc_label = f"{rec.get('numSerieCDP', '')}-{rec.get('numCDP', '')} (BI: {bi_val:+.2f}, IGV: {igv_val:+.2f})"
         async with sem:
             r = await client.put(
@@ -305,38 +458,92 @@ async def _turbo_api_move_to_no_grav(
                 job_state.setdefault("logs", []).append(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}")
             return ok
 
+    job_state.setdefault("flagged_docs", [])
+    job_state.setdefault("flagged_count", len(job_state["flagged_docs"]))
+    job_state.setdefault("needs_review", bool(job_state["flagged_docs"]))
+    job_state.setdefault("flagged_cars", [])
+
     async with httpx.AsyncClient(timeout=25.0) as client:
         first = await _fetch_page(client, 1)
         total_regs = int((first.get("paginacion") or {}).get("totalRegistros") or 0)
         all_regs = list(first.get("registros") or [])
-        total_pages = max(1, (total_regs + 99) // 100)
-        if total_pages > 1:
-            pages_data = await asyncio.gather(*[_fetch_page(client, p) for p in range(2, total_pages + 1)])
-            for pd in pages_data:
-                all_regs.extend(pd.get("registros") or [])
+        if total_regs > 0:
+            total_pages = max(1, (total_regs + 99) // 100)
+            if total_pages > 1:
+                pages_data = await asyncio.gather(*[_fetch_page(client, p) for p in range(2, total_pages + 1)])
+                for pd in pages_data:
+                    all_regs.extend(pd.get("registros") or [])
+        elif len(all_regs) == 100:
+            for page_num in range(2, 101):
+                pd = await _fetch_page(client, page_num)
+                regs = pd.get("registros") or []
+                if not regs:
+                    break
+                all_regs.extend(regs)
+                if len(regs) < 100:
+                    break
 
         taxed = [
             rec
             for rec in all_regs
-            if abs(float((rec.get("montos") or {}).get("mtoBIGravadaDG", 0) or 0)) > 0.0001
-            or abs(float((rec.get("montos") or {}).get("mtoIgvIpmDG", 0) or 0)) > 0.0001
+            if abs(_get_monto(rec, "mtoBIGravadaDG")) > 0.0001
+            or abs(_get_monto(rec, "mtoIgvIpmDG", "mtoIGVDG")) > 0.0001
         ]
-        if max_edits is not None:
-            taxed = taxed[:max_edits]
+        valid_taxed = []
+        flagged_cars = set(job_state.get("flagged_cars") or [])
+        for rec in taxed:
+            bi_dg = _get_monto(rec, "mtoBIGravadaDG")
+            igv_dg = _get_monto(rec, "mtoIgvIpmDG", "mtoIGVDG")
+            is_valid, reason = validate_rce_bi_igv_consistency(bi_dg, igv_dg)
+            if is_valid:
+                valid_taxed.append(rec)
+            else:
+                car = str(rec.get("codCar") or "")
+                _record_flagged_doc(
+                    job_state,
+                    {
+                        "car": car,
+                        "serie": str(rec.get("numSerieCDP") or ""),
+                        "nro": str(rec.get("numCDP") or ""),
+                        "tipo_cdp": str(rec.get("codTipoCDP") or ""),
+                        "provider_ruc": str(rec.get("numDocIdentidadProveedor") or ""),
+                        "provider_name": str(rec.get("nomRazonSocialProveedor") or ""),
+                        "bi_dg": round(bi_dg, 2),
+                        "igv_dg": round(igv_dg, 2),
+                        "reason": reason,
+                        "source": "TURBO_API",
+                    },
+                    flagged_cars=flagged_cars,
+                )
 
+        if max_edits is not None:
+            valid_taxed = valid_taxed[:max_edits]
+
+        flagged_docs = job_state.get("flagged_docs") or []
         job_state["total_docs"] = total_regs or len(all_regs)
-        job_state["to_edit"] = len(taxed)
+        job_state["to_edit"] = len(valid_taxed)
         job_state["edited_so_far"] = 0
 
-        if not taxed:
+        if not valid_taxed:
+            if flagged_docs:
+                job_state["verified_zero"] = False
+                job_state["step"] = (
+                    f"Revisión manual requerida ({job_state['total_docs']} registros): "
+                    f"{len(flagged_docs)} comprobante(s) con BI/IGV inconsistente detenido(s) sin modificar SUNAT."
+                )
+                return 0, True
             job_state["verified_zero"] = True
             job_state["step"] = f"Propuesta revisada ({job_state['total_docs']} registros): 0 comprobantes por editar (todo en 0.00)."
             return 0, True
 
-        job_state["step"] = f"Se detectaron {len(taxed)} de {job_state['total_docs']} comprobantes por editar (incl. negativos). Iniciando traslado..."
+        job_state["step"] = (
+            f"Se detectaron {len(valid_taxed)} comprobantes válidos por editar"
+            + (f" ({len(flagged_docs)} retenidos para revisión manual)" if flagged_docs else "")
+            + f" de {job_state['total_docs']}. Iniciando traslado..."
+        )
         sem = asyncio.Semaphore(5)
         results = await asyncio.gather(
-            *[_put_edit(client, sem, rec) for rec in taxed],
+            *[_put_edit(client, sem, rec) for rec in valid_taxed],
             return_exceptions=True,
         )
         ok_count = sum(1 for res in results if res is True)
@@ -346,16 +553,63 @@ async def _turbo_api_move_to_no_grav(
         verify = await _fetch_page(client, 1)
         tot = verify.get("totales") or {}
         rem_bi = float(tot.get("mtoBIGravadaDG", 0) or 0)
-        rem_igv = float(tot.get("mtoIgvIpmDG", 0) or 0)
+        rem_igv_raw = tot.get("mtoIgvIpmDG") if tot.get("mtoIgvIpmDG") is not None else tot.get("mtoIGVDG")
+        rem_igv = float(rem_igv_raw or 0)
         verified_zero = abs(rem_bi) <= 0.005 and abs(rem_igv) <= 0.005
         job_state["verified_zero"] = verified_zero
 
-        all_ok = (ok_count == len(taxed)) and (verified_zero or max_edits is not None)
+        all_ok = (ok_count == len(valid_taxed)) and (verified_zero or len(flagged_docs) > 0 or max_edits is not None)
         job_state["step"] = (
-            f"Traslado completado: {ok_count}/{len(taxed)} comprobantes editados. "
-            f"Totales DG en SUNAT: BI {rem_bi:.2f} / IGV {rem_igv:.2f}"
+            f"Traslado completado: {ok_count}/{len(valid_taxed)} comprobantes editados"
+            + (f" ({len(flagged_docs)} en revisión manual)" if flagged_docs else "")
+            + f". Totales DG en SUNAT: BI {rem_bi:.2f} / IGV {rem_igv:.2f}"
         )
         return ok_count, all_ok
+
+
+def _persist_rce_edit_result(
+    conn,
+    client_id: int,
+    period: str,
+    edited_count: int,
+    screenshot_name: str,
+    job_state: dict,
+) -> dict:
+    """Persiste el resultado de la ejecución RCE y marca needs_review si hubo comprobantes retenidos."""
+    flagged_docs = job_state.get("flagged_docs") or []
+    records_count = int(job_state.get("total_docs") or edited_count)
+    rce_status = "REVISION_MANUAL" if flagged_docs else "COMPLETADO"
+    rce_notes = (
+        f"Ejecutado desde FACISAC Web (Playwright). {len(flagged_docs)} comprobante(s) con BI/IGV inconsistente retenido(s) para revisión manual."
+        if flagged_docs
+        else "Ejecutado automáticamente desde FACISAC Web (Playwright)"
+    )
+    flagged_docs_json = json.dumps(flagged_docs, ensure_ascii=False)
+    conn.execute(
+        """
+        INSERT INTO rce_edits (client_id, period, records_count, records_edited, screenshot_file, notes, status, flagged_docs_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            client_id,
+            period,
+            records_count,
+            edited_count,
+            screenshot_name,
+            rce_notes,
+            rce_status,
+            flagged_docs_json,
+        ),
+    )
+    if flagged_docs:
+        conn.execute("UPDATE clients SET needs_review = 1 WHERE id = ?", (client_id,))
+    conn.commit()
+    return {
+        "records_count": records_count,
+        "records_edited": edited_count,
+        "status": rce_status,
+        "flagged_docs_json": flagged_docs_json,
+    }
 
 
 def run_rce_flow_for_client(client_id: int, period: str, job_state: dict, max_edits: int | None = None):
@@ -383,6 +637,12 @@ def run_rce_flow_for_client(client_id: int, period: str, job_state: dict, max_ed
         job_state["status"] = "ERROR"
         job_state["step"] = "El cliente no tiene Usuario SOL o Clave SOL registrada."
         return
+
+    job_state.setdefault("flagged_docs", [])
+    job_state.setdefault("flagged_count", 0)
+    job_state.setdefault("needs_review", False)
+    job_state.setdefault("flagged_cars", [])
+    job_state.setdefault("logs", [])
 
     year, month = period.split("-")
     month_code = MONTH_ABBR.get(month, "OCT")
@@ -593,7 +853,8 @@ def run_rce_flow_for_client(client_id: int, period: str, job_state: dict, max_ed
                     job_state["step"] = f"Modo Turbo no disponible ({turbo_err}), usando respaldo UI..."
                     turbo_ok = False
 
-            processed_cars = set()
+            flagged_cars = set(job_state.get("flagged_cars") or [])
+            processed_cars = set(flagged_cars)
             page_num = 1
             stop_requested = turbo_ok
 
@@ -601,7 +862,12 @@ def run_rce_flow_for_client(client_id: int, period: str, job_state: dict, max_ed
                 _ensure_100_rows()
                 job_state["step"] = f"Escaneando página {page_num} de Propuesta del RCE (editados: {edited_count})..."
                 while True:
-                    target = _find_next_taxed_row(app_frame, processed_cars)
+                    target = _find_next_taxed_row(
+                        app_frame,
+                        processed_cars,
+                        flagged_cars=flagged_cars,
+                        job_state=job_state,
+                    )
                     if not target or target.get("error"):
                         break
 
@@ -634,7 +900,7 @@ def run_rce_flow_for_client(client_id: int, period: str, job_state: dict, max_ed
                         continue
 
                     editar_opt.click()
-                    if _edit_modal_move_to_no_grav(app_frame, login_page):
+                    if _edit_modal_move_to_no_grav(app_frame, login_page, job_state=job_state, doc_meta=target):
                         edited_count += 1
                         job_state["step"] = (
                             f"Guardado {target['serie']}-{target['nro']} "
@@ -643,6 +909,8 @@ def run_rce_flow_for_client(client_id: int, period: str, job_state: dict, max_ed
                         if _ensure_100_rows():
                             page_num = 1
                     else:
+                        if target["car"] in (job_state.get("flagged_cars") or []):
+                            flagged_cars.add(target["car"])
                         try:
                             row_chk.uncheck()
                         except Exception:
@@ -682,23 +950,12 @@ def run_rce_flow_for_client(client_id: int, period: str, job_state: dict, max_ed
             login_page.screenshot(path=screenshot_path, full_page=True)
 
             # Guardar en base de datos
+            flagged_docs = job_state.get("flagged_docs") or []
             conn = get_connection()
-            conn.execute(
-                """
-                INSERT INTO rce_edits (client_id, period, records_count, records_edited, screenshot_file, notes, status)
-                VALUES (?, ?, ?, ?, ?, ?, 'COMPLETADO')
-                """,
-                (
-                    client_id,
-                    period,
-                    edited_count,
-                    edited_count,
-                    screenshot_name,
-                    "Ejecutado automáticamente desde FACISAC Web (Playwright)",
-                ),
-            )
-            conn.commit()
-            conn.close()
+            try:
+                _persist_rce_edit_result(conn, client_id, period, edited_count, screenshot_name, job_state)
+            finally:
+                conn.close()
 
             # Salir limpio
             job_state["step"] = "Cerrando sesión en SUNAT (#btnSalir)..."
@@ -710,7 +967,13 @@ def run_rce_flow_for_client(client_id: int, period: str, job_state: dict, max_ed
             browser.close()
             job_state["status"] = "DONE"
             job_state["screenshot"] = screenshot_name
-            job_state["step"] = f"Completado con éxito. Captura guardada: {screenshot_name}"
+            if flagged_docs:
+                job_state["step"] = (
+                    f"Completado con {len(flagged_docs)} revisión(es) manual(es) pendiente(s). "
+                    f"Captura guardada: {screenshot_name}"
+                )
+            else:
+                job_state["step"] = f"Completado con éxito. Captura guardada: {screenshot_name}"
     except Exception as exc:
         job_state["status"] = "ERROR"
         job_state["step"] = f"Error en automatización: {exc}"

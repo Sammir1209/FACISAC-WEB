@@ -41,6 +41,10 @@ SUNAT_API_MIGRATION_COLUMNS: list[tuple[str, str]] = [
     ("last_error", "TEXT DEFAULT ''"),
 ]
 
+RCE_EDITS_MIGRATION_COLUMNS: list[tuple[str, str]] = [
+    ("flagged_docs_json", "TEXT DEFAULT '[]'"),
+]
+
 
 def is_postgres() -> bool:
     return bool(os.environ.get("DATABASE_URL", "").strip())
@@ -185,11 +189,14 @@ def _ensure_columns(conn: sqlite3.Connection, table_name: str, columns: list[tup
 def init_schema(db_path: Optional[str] = None) -> None:
     """Idempotently create all tables, run safe ALTER TABLE migrations, and seed app_settings."""
     if is_postgres() and not db_path:
-        # Las tablas ya están gestionadas en Supabase PostgreSQL; asegurar setting inicial
+        # Las tablas ya están gestionadas en Supabase PostgreSQL; asegurar setting inicial y migraciones de columnas
         conn = get_connection()
         try:
             conn.execute(
                 "INSERT INTO app_settings (key, value) VALUES ('execution_mode', 'SIMULATION') ON CONFLICT (key) DO NOTHING"
+            )
+            conn.execute(
+                "ALTER TABLE rce_edits ADD COLUMN IF NOT EXISTS flagged_docs_json TEXT DEFAULT '[]'"
             )
             conn.commit()
         finally:
@@ -431,6 +438,7 @@ def init_schema(db_path: Optional[str] = None) -> None:
         _ensure_columns(conn, "clients", CLIENTS_MIGRATION_COLUMNS)
         _ensure_columns(conn, "invoices", INVOICES_MIGRATION_COLUMNS)
         _ensure_columns(conn, "sunat_api_config", SUNAT_API_MIGRATION_COLUMNS)
+        _ensure_columns(conn, "rce_edits", RCE_EDITS_MIGRATION_COLUMNS)
 
         cur.execute(
             "INSERT OR IGNORE INTO app_settings (key, value) VALUES ('execution_mode', 'SUNAT')"

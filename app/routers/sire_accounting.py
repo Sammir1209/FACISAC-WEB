@@ -1,5 +1,6 @@
 """SIRE API and SUNAT RCE robot routes with mode guards."""
 
+import json
 import threading
 import uuid
 from typing import Optional
@@ -140,34 +141,39 @@ def extract_sire_api_for_client(client_id: int, mode: Optional[str] = Query(defa
 
 
 @router.get("/api/sire-api/test-summary")
-def test_sire_summary(period: str = "2026-10", mode: Optional[str] = Query(default=None)):
+def test_sire_summary(
+    period: str = "2026-10",
+    ruc: str = "20603462476",
+    mode: Optional[str] = Query(default=None),
+):
     try:
         exec_mode = resolve_mode(mode)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
+    ruc_clean = (ruc or "20603462476").strip()
     conn = get_connection()
     try:
-        cfg = conn.execute("SELECT * FROM sunat_api_config WHERE ruc = '20603462476'").fetchone()
-        facisac = conn.execute("SELECT * FROM clients WHERE ruc = '20603462476'").fetchone()
+        cfg = conn.execute("SELECT * FROM sunat_api_config WHERE ruc = ?", (ruc_clean,)).fetchone()
+        client_row = conn.execute("SELECT * FROM clients WHERE ruc = ?", (ruc_clean,)).fetchone()
         if not cfg:
-            raise HTTPException(status_code=400, detail="Primero guarda el Client ID y Client Secret de FACISAC.")
+            raise HTTPException(status_code=400, detail=f"Primero guarda el Client ID y Client Secret de {ruc_clean}.")
 
         tok = get_sire_token(
             cfg["client_id"],
             cfg["client_secret"],
-            facisac["ruc"] if facisac else "",
-            facisac["sunat_user"] if facisac else "",
-            facisac["sunat_pass"] if facisac else "",
+            client_row["ruc"] if client_row else ruc_clean,
+            client_row["sunat_user"] if client_row else "",
+            client_row["sunat_pass"] if client_row else "",
         )
         if not tok["ok"]:
             log_sunat_action(
                 conn,
-                facisac["id"] if facisac else None,
+                client_row["id"] if client_row else None,
                 "SIRE_TEST_SUMMARY",
                 "LIVE_ERROR",
                 f"Error token SIRE periodo {period}: {tok.get('error', '')}",
-                ruc="20603462476",
+                ruc=ruc_clean,
             )
             conn.commit()
             tok["mode"] = "SUNAT"
@@ -177,15 +183,16 @@ def test_sire_summary(period: str = "2026-10", mode: Optional[str] = Query(defau
         summary = fetch_sire_rce_summary(tok["data"]["access_token"], period.replace("-", ""))
         log_sunat_action(
             conn,
-            facisac["id"] if facisac else None,
+            client_row["id"] if client_row else None,
             "SIRE_TEST_SUMMARY",
             "LIVE_OK" if summary.get("ok") else "LIVE_ERROR",
             f"Consulta en vivo SIRE periodo {period}",
-            ruc="20603462476",
+            ruc=ruc_clean,
         )
         conn.commit()
         summary["mode"] = "SUNAT"
         summary["simulated"] = False
+        summary["ruc"] = ruc_clean
         return summary
     finally:
         conn.close()
@@ -235,6 +242,10 @@ def start_rce_job(client_id: int, period: str = "2026-10", mode: Optional[str] =
         "edited_so_far": 0,
         "current_doc": "",
         "verified_zero": None,
+        "flagged_docs": [],
+        "flagged_count": 0,
+        "needs_review": False,
+        "flagged_cars": [],
         "logs": [],
     }
     threading.Thread(
@@ -250,6 +261,9 @@ def get_rce_job_status(job_id: str):
     job = RCE_JOBS.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Trabajo no encontrado.")
+    job.setdefault("flagged_docs", [])
+    job.setdefault("flagged_count", len(job["flagged_docs"]))
+    job.setdefault("needs_review", bool(job["flagged_docs"]))
     return job
 
 
@@ -267,6 +281,19 @@ def get_client_rce_history(client_id: int):
             """,
             (client_id,),
         ).fetchall()
-        return [dict(r) for r in rows]
+        out = []
+        for r in rows:
+            item = dict(r)
+            try:
+                flagged_docs = json.loads(item.get("flagged_docs_json") or "[]")
+                if not isinstance(flagged_docs, list):
+                    flagged_docs = []
+            except Exception:
+                flagged_docs = []
+            item["flagged_docs"] = flagged_docs
+            item["flagged_count"] = len(flagged_docs)
+            item["needs_review"] = bool(flagged_docs) or (item.get("status") == "REVISION_MANUAL")
+            out.append(item)
+        return out
     finally:
         conn.close()

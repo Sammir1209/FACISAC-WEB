@@ -99,8 +99,20 @@ def open_sunat_api_credentials_flow(job_state: dict):
         job_state["step"] = f"Finalizado: {e}"
 
 
+def _resolve_invoice_emitter(conn, invoice_id: int):
+    """Resolve the invoice row and its emitting client record (falling back to FACISAC if needed)."""
+    inv = conn.execute("SELECT * FROM invoices WHERE id = ?", (invoice_id,)).fetchone()
+    if not inv:
+        return None, None
+    emitter_ruc = (inv["emitter_ruc"] or "20603462476").strip() or "20603462476"
+    emitter = conn.execute("SELECT * FROM clients WHERE ruc = ?", (emitter_ruc,)).fetchone()
+    if not emitter and emitter_ruc != "20603462476":
+        emitter = conn.execute("SELECT * FROM clients WHERE ruc = '20603462476'").fetchone()
+    return emitter, inv
+
+
 def emit_invoice_see_sol_flow(invoice_id: int, job_state: dict):
-    """Abre SEE-SOL Emitir Factura Electrónica de FACISAC y prellena los datos del comprobante."""
+    """Abre SEE-SOL Emitir Factura Electrónica del emisor y prellena los datos del comprobante."""
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
@@ -109,13 +121,16 @@ def emit_invoice_see_sol_flow(invoice_id: int, job_state: dict):
         return
 
     conn = get_connection()
-    facisac = conn.execute("SELECT * FROM clients WHERE ruc = '20603462476'").fetchone()
-    inv = conn.execute("SELECT * FROM invoices WHERE id = ?", (invoice_id,)).fetchone()
+    emitter, inv = _resolve_invoice_emitter(conn, invoice_id)
     conn.close()
 
-    if not facisac or not inv:
+    if not emitter or not inv:
         job_state["status"] = "ERROR"
-        job_state["step"] = "Falta FACISAC o el comprobante seleccionado."
+        job_state["step"] = "Falta el emisor o el comprobante seleccionado."
+        return
+    if not (emitter["sunat_user"] or "").strip() or not (emitter["sunat_pass"] or "").strip():
+        job_state["status"] = "ERROR"
+        job_state["step"] = f"Faltan credenciales SOL para el RUC {emitter['ruc']}."
         return
 
     try:
@@ -123,7 +138,7 @@ def emit_invoice_see_sol_flow(invoice_id: int, job_state: dict):
             browser = p.chromium.launch(headless=False, args=["--start-maximized"])
             context = browser.new_context(viewport={"width": 1500, "height": 900})
             page = context.new_page()
-            login_page = _login_sunat_sol(page, facisac["ruc"], facisac["sunat_user"], facisac["sunat_pass"], job_state)
+            login_page = _login_sunat_sol(page, emitter["ruc"], emitter["sunat_user"], emitter["sunat_pass"], job_state)
 
             job_state["step"] = "Navegando a Comprobantes de Pago -> SEE - SOL..."
             for menu_txt in ["Comprobantes de pago", "SEE - SOL"]:
