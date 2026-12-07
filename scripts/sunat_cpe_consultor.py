@@ -118,16 +118,31 @@ def consultar_cpe_see_sol_for_client(
             target_frame.locator("#criterio\\.btnContinuar, button:has-text('Aceptar')").first.click()
             login_page.wait_for_timeout(3000)
 
-            # Extraer filas de la tabla de resultados
-            rows_data = target_frame.evaluate(
+            # Extraer únicamente filas reales de resultados (ignorando tablas de layout del formulario SUNAT)
+            eval_res = target_frame.evaluate(
                 """() => {
-                    const rows = Array.from(document.querySelectorAll('table tbody tr'));
-                    return rows.map(tr => {
+                    const bodyText = (document.body ? document.body.innerText : '').trim();
+                    let notice = '';
+                    if (bodyText.includes('MENSAJE DE SOLICITUD')) {
+                        const m = bodyText.match(/MENSAJE DE SOLICITUD:[^\\n]+/i);
+                        notice = m ? m[0].trim() : 'Solicitud de descarga masiva en proceso en SUNAT.';
+                    } else if (/no (existe|se encontraron) informaci/i.test(bodyText)) {
+                        notice = 'SUNAT: No se encontraron comprobantes en el rango consultado.';
+                    }
+
+                    const dateRe = /^\\d{2}\\/\\d{2}\\/\\d{4}$/;
+                    const rows = Array.from(document.querySelectorAll('table tbody tr')).filter(tr => {
+                        if (tr.querySelector('table')) return false;
                         const tds = Array.from(tr.querySelectorAll('td')).map(td => td.innerText.trim());
-                        return tds;
-                    }).filter(r => r.length >= 4 && r[1]);
+                        if (tds.length < 4) return false;
+                        return tds.some(cell => dateRe.test(cell));
+                    });
+                    const records = rows.map(tr => Array.from(tr.querySelectorAll('td')).map(td => td.innerText.trim()));
+                    return { records, notice };
                 }"""
             )
+            rows_data = eval_res.get("records") or []
+            sunat_notice = eval_res.get("notice") or ""
 
             records = []
             for r in rows_data:
@@ -148,6 +163,7 @@ def consultar_cpe_see_sol_for_client(
                 "tipo_consulta": tipo_consulta,
                 "count": len(records),
                 "records": records,
+                "message": sunat_notice,
             }
     except Exception as exc:
         return {"ok": False, "error": f"Error consultando SEE-SOL: {exc}"}
