@@ -1,18 +1,12 @@
 "use client";
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
-import { CheckCircle2, AlertTriangle, XCircle, Info, X } from "lucide-react";
+import { AlertTriangle } from "lucide-react";
+import { Toaster, toast } from "sonner";
 import { apiJson } from "@/lib/api";
 import type { SystemMode } from "@/lib/types";
 
 type ToastType = "success" | "error" | "warning" | "info";
-
-interface ToastItem {
-  id: string;
-  message: string;
-  type: ToastType;
-  title?: string;
-}
 
 interface ConfirmOptions {
   title: string;
@@ -40,7 +34,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [systemMode, setSystemModeState] = useState<SystemMode>("SIMULATION");
   const [period, setPeriod] = useState<string>("2026-11");
-  const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [confirmState, setConfirmState] = useState<{
     opts: ConfirmOptions;
     resolve: (ok: boolean) => void;
@@ -74,11 +67,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const showToast = useCallback((message: string, type: ToastType = "success", title?: string) => {
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    setToasts((prev) => [...prev.slice(-4), { id, message, type, title }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4000);
+    const opts = title ? { description: message } : undefined;
+    const text = title || message;
+    if (type === "error") toast.error(text, opts);
+    else if (type === "warning") toast.warning(text, opts);
+    else if (type === "info") toast.info(text, opts);
+    else toast.success(text, opts);
   }, []);
 
   const confirmAction = useCallback((opts: ConfirmOptions) => {
@@ -138,66 +132,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     >
       {children}
 
-      {/* TOAST CONTAINER */}
-      <div className="fixed bottom-5 right-5 z-[9999] flex flex-col gap-2.5 max-w-sm w-full pointer-events-none no-print">
-        {toasts.map((t) => {
-          const styles: Record<
-            ToastType,
-            { accent: string; iconBg: string; title: string; Icon: React.ElementType }
-          > = {
-            success: {
-              accent: "bg-emerald-500",
-              iconBg: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
-              title: t.title || "Operación Exitosa",
-              Icon: CheckCircle2,
-            },
-            error: {
-              accent: "bg-rose-500",
-              iconBg: "bg-rose-500/15 text-rose-600 dark:text-rose-400",
-              title: t.title || "Error en Operación",
-              Icon: XCircle,
-            },
-            warning: {
-              accent: "bg-amber-500",
-              iconBg: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
-              title: t.title || "Atención",
-              Icon: AlertTriangle,
-            },
-            info: {
-              accent: "bg-sky-500",
-              iconBg: "bg-sky-500/15 text-sky-600 dark:text-sky-400",
-              title: t.title || "Información",
-              Icon: Info,
-            },
-          };
-          const cfg = styles[t.type];
-          const IconComp = cfg.Icon;
-          return (
-            <div
-              key={t.id}
-              className="pointer-events-auto relative overflow-hidden rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200 dark:border-slate-700 shadow-2xl p-4 pr-10 flex items-start gap-3"
-            >
-              <div className={`absolute left-0 top-0 bottom-0 w-1.5 ${cfg.accent}`} />
-              <div className={`w-8 h-8 rounded-xl ${cfg.iconBg} flex items-center justify-center shrink-0`}>
-                <IconComp className="w-4 h-4" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="text-xs font-extrabold text-slate-900 dark:text-white">{cfg.title}</p>
-                <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300 mt-0.5 break-words">
-                  {t.message}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
-                className="absolute top-3 right-3 p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          );
-        })}
-      </div>
+      <Toaster richColors closeButton position="bottom-right" theme={theme} />
 
       {/* CONFIRMATION MODAL */}
       {confirmState && (

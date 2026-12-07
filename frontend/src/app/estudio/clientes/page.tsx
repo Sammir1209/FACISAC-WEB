@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { RegimeBadge } from "@/components/TopBarControls";
+import { SectionHeader } from "@/components/ui/MotionPrimitives";
 import { useApp } from "@/context/AppContext";
 import { apiJson, FACISAC_RUC, formatMoney } from "@/lib/api";
 import type { Client } from "@/lib/types";
@@ -110,6 +111,11 @@ export default function ClientesCardsPage() {
 
   return (
     <div className="space-y-6">
+      <SectionHeader
+        badge="Cartera del Estudio"
+        title="Clientes y Empresas"
+        subtitle="Haz clic en el nombre o razón social de cualquier cliente para abrir su espacio completo: RCE, extracción SIRE, Facturador propio y AFPnet."
+      />
       {/* Toolbar */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5 flex-1">
@@ -177,12 +183,19 @@ export default function ClientesCardsPage() {
             return (
               <div
                 key={c.id}
-                className={`rounded-2xl border p-5 flex flex-col justify-between gap-4 transition hover:shadow-md ${
+                className={`relative overflow-hidden rounded-2xl border p-5 flex flex-col justify-between gap-4 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-xl ${
                   c.is_active
-                    ? "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-[#0A58A8]/60"
+                    ? "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-[#0A58A8]/70"
                     : "bg-rose-50/40 dark:bg-rose-950/15 border-rose-200 dark:border-rose-900/50"
                 }`}
               >
+                <div
+                  className={`absolute top-0 left-0 right-0 h-1 ${
+                    c.is_active
+                      ? "bg-gradient-to-r from-[#0B2B5E] via-[#0A58A8] to-sky-400"
+                      : "bg-rose-400"
+                  }`}
+                />
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
@@ -276,9 +289,9 @@ export default function ClientesCardsPage() {
 
                   <Link
                     href={`/estudio/clientes/${c.id}`}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#0B2B5E] hover:bg-[#0A58A8] text-white text-xs font-bold transition"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0B2B5E] hover:bg-[#0A58A8] text-white text-xs font-bold shadow-xs transition"
                   >
-                    Abrir Espacio Cliente <ArrowUpRight className="w-3.5 h-3.5" />
+                    Ver Ficha Completa <ArrowUpRight className="w-3.5 h-3.5" />
                   </Link>
                 </div>
               </div>

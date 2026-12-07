@@ -45,13 +45,16 @@ export default function EstudioLayout({ children }: { children: React.ReactNode 
         <div className="overflow-y-auto">
           <Link
             href="/"
-            className="px-3 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-center hover:opacity-90 transition"
+            className="px-4 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col items-center justify-center gap-1.5 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition"
           >
             <img
               src="/static/logo_facisac.png"
               alt="Estudio Contable FACISAC"
-              className="w-full max-h-14 object-contain dark:brightness-110"
+              className="w-full max-h-16 object-contain dark:brightness-110"
             />
+            <span className="text-[10px] font-extrabold uppercase tracking-widest text-[#0A58A8] dark:text-sky-400">
+              Estudio Contable
+            </span>
           </Link>
 
           <nav className="p-3 space-y-5">
