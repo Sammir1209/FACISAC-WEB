@@ -46,18 +46,26 @@ def log_sunat_action(
 
 
 def get_mode(db_path: Optional[str] = None) -> dict:
-    """Fetch persistent execution mode from app_settings (seeding SIMULATION if missing)."""
+    """Fetch persistent execution mode from app_settings (seeding SIMULATION only if missing)."""
     conn = get_connection(db_path)
     try:
-        conn.execute(
-            "INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)",
-            (SETTINGS_KEY, DEFAULT_MODE),
-        )
-        conn.commit()
         row = conn.execute(
             "SELECT value, updated_at FROM app_settings WHERE key = ?",
             (SETTINGS_KEY,),
         ).fetchone()
+        if not row:
+            try:
+                conn.execute(
+                    "INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)",
+                    (SETTINGS_KEY, DEFAULT_MODE),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT value, updated_at FROM app_settings WHERE key = ?",
+                    (SETTINGS_KEY,),
+                ).fetchone()
+            except Exception:
+                pass
         raw_val = row["value"] if row else DEFAULT_MODE
         mode = raw_val if raw_val in VALID_MODES else DEFAULT_MODE
         updated_at = str(row["updated_at"]) if row and row["updated_at"] is not None else ""
