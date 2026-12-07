@@ -5,8 +5,16 @@ const DIRECT_BACKEND_URL =
 
 export function getApiUrl(path: string, preferDirect = false): string {
   const normalized = path.startsWith("/") ? path : `/${path}`;
-  if (preferDirect && DIRECT_BACKEND_URL) {
-    return `${DIRECT_BACKEND_URL}${normalized}`;
+  if (preferDirect) {
+    if (DIRECT_BACKEND_URL) {
+      return `${DIRECT_BACKEND_URL}${normalized}`;
+    }
+    if (
+      typeof window !== "undefined" &&
+      (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")
+    ) {
+      return `http://127.0.0.1:8000${normalized}`;
+    }
   }
   return normalized;
 }

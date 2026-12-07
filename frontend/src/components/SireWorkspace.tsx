@@ -201,7 +201,7 @@ export function SireWorkspace({
     setCpeLoading(true);
     setCpeBadge(`Consultando ${ruc}...`);
     try {
-      const res = await longApiJson<{ ok: boolean; mode?: string; records?: CpeRecord[]; error?: string }>(
+      const res = await longApiJson<{ ok: boolean; mode?: string; records?: CpeRecord[]; message?: string; error?: string }>(
         `/api/rapifac/consultar-cpe-sol/${encodeURIComponent(ruc)}`,
         {
           method: "POST",
@@ -216,7 +216,11 @@ export function SireWorkspace({
       const recs = res.records || [];
       setCpeRecords(recs);
       setCpeBadge(`${recs.length} comprobantes (${res.mode || "LIVE"})`);
-      showToast(`${recs.length} comprobantes cargados para ${ruc}`, "success", "Explorador CPE");
+      if (res.message && recs.length === 0) {
+        showToast(res.message, "info", "Explorador CPE (SUNAT)");
+      } else {
+        showToast(`${recs.length} comprobantes cargados para ${ruc}`, "success", "Explorador CPE");
+      }
     } catch (err) {
       setCpeBadge("Error en consulta");
       showToast(err instanceof Error ? err.message : "Error consultando CPE SEE-SOL", "error");
