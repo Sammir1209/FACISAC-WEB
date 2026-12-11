@@ -1,8 +1,20 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { AlertTriangle } from "lucide-react";
-import { Toaster, toast } from "sonner";
+import { toast } from "sonner";
+import { Toaster } from "@/components/ui/sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { apiJson } from "@/lib/api";
 import type { SystemMode } from "@/lib/types";
 
@@ -34,14 +46,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [systemMode, setSystemModeState] = useState<SystemMode>("SIMULATION");
   const [period, setPeriod] = useState<string>("2026-11");
-  const [confirmState, setConfirmState] = useState<{
-    opts: ConfirmOptions;
-    resolve: (ok: boolean) => void;
-  } | null>(null);
+  const [confirmOpts, setConfirmOpts] = useState<ConfirmOptions | null>(null);
+  const confirmResolverRef = useRef<((ok: boolean) => void) | null>(null);
 
   useEffect(() => {
     const saved = typeof window !== "undefined" ? localStorage.getItem("facisac_theme") : null;
     if (saved === "dark") {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setTheme("dark");
       document.documentElement.classList.add("dark");
     } else {
@@ -75,9 +86,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     else toast.success(text, opts);
   }, []);
 
+  const resolveConfirm = useCallback((ok: boolean) => {
+    const resolver = confirmResolverRef.current;
+    confirmResolverRef.current = null;
+    setConfirmOpts(null);
+    if (resolver) resolver(ok);
+  }, []);
+
   const confirmAction = useCallback((opts: ConfirmOptions) => {
+    if (confirmResolverRef.current) {
+      confirmResolverRef.current(false);
+    }
     return new Promise<boolean>((resolve) => {
-      setConfirmState({ opts, resolve });
+      confirmResolverRef.current = resolve;
+      setConfirmOpts(opts);
     });
   }, []);
 
@@ -130,62 +152,47 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         confirmAction,
       }}
     >
-      {children}
+      <TooltipProvider delayDuration={200}>
+        {children}
 
-      <Toaster richColors closeButton position="bottom-right" theme={theme} />
+        <Toaster theme={theme} />
 
-      {/* CONFIRMATION MODAL */}
-      {confirmState && (
-        <div className="fixed inset-0 z-[9998] flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs no-print">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 max-w-md w-full p-6 shadow-2xl space-y-4">
+        <AlertDialog
+          open={Boolean(confirmOpts)}
+          onOpenChange={(open) => {
+            if (!open) resolveConfirm(false);
+          }}
+        >
+          <AlertDialogContent>
             <div className="flex items-start gap-3">
               <div
                 className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                  confirmState.opts.danger
+                  confirmOpts?.danger
                     ? "bg-rose-100 text-rose-600 dark:bg-rose-500/20 dark:text-rose-400"
                     : "bg-amber-100 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400"
                 }`}
               >
-                <AlertTriangle className="w-5 h-5" />
+                <AlertTriangle className="w-5 h-5" aria-hidden="true" />
               </div>
-              <div>
-                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                  {confirmState.opts.title}
-                </h3>
-                <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
-                  {confirmState.opts.description}
-                </p>
-              </div>
+              <AlertDialogHeader className="flex-1">
+                <AlertDialogTitle>{confirmOpts?.title}</AlertDialogTitle>
+                <AlertDialogDescription>{confirmOpts?.description}</AlertDialogDescription>
+              </AlertDialogHeader>
             </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  confirmState.resolve(false);
-                  setConfirmState(null);
-                }}
-                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            <AlertDialogFooter>
+              <AlertDialogCancel onClick={() => resolveConfirm(false)}>
+                {confirmOpts?.cancelLabel || "Cancelar"}
+              </AlertDialogCancel>
+              <AlertDialogAction
+                danger={confirmOpts?.danger}
+                onClick={() => resolveConfirm(true)}
               >
-                {confirmState.opts.cancelLabel || "Cancelar"}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  confirmState.resolve(true);
-                  setConfirmState(null);
-                }}
-                className={`px-4 py-2 rounded-xl text-xs font-extrabold text-white cursor-pointer shadow-xs ${
-                  confirmState.opts.danger
-                    ? "bg-rose-600 hover:bg-rose-700"
-                    : "bg-[#0B2B5E] hover:bg-[#0A58A8]"
-                }`}
-              >
-                {confirmState.opts.confirmLabel || "Confirmar"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+                {confirmOpts?.confirmLabel || "Confirmar"}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      </TooltipProvider>
     </AppContext.Provider>
   );
 }

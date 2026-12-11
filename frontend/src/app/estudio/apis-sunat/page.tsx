@@ -1,8 +1,29 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { KeyRound, Loader2, RefreshCw, Search, X, Zap } from "lucide-react";
+import { KeyRound, Loader2, RefreshCw, Search, Zap } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Progress } from "@/components/ui/progress";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { useApp } from "@/context/AppContext";
 import { apiJson, FACISAC_RUC, longApiJson } from "@/lib/api";
 import type { ApiMatrixClient, ApiMatrixResponse, RceJobStatus } from "@/lib/types";
@@ -18,6 +39,9 @@ export default function ApisSunatPage() {
   const [manualTarget, setManualTarget] = useState<ApiMatrixClient | null>(null);
   const [manualClientId, setManualClientId] = useState("");
   const [manualClientSecret, setManualClientSecret] = useState("");
+  const [savingManual, setSavingManual] = useState(false);
+
+  const pollTimersRef = useRef<Array<ReturnType<typeof setInterval>>>([]);
 
   const loadMatrix = useCallback(async () => {
     setLoading(true);
@@ -34,8 +58,35 @@ export default function ApisSunatPage() {
   }, [showToast]);
 
   useEffect(() => {
-    loadMatrix();
-  }, [loadMatrix]);
+    let active = true;
+    const timer = setTimeout(() => {
+      if (!active) return;
+      setLoading(true);
+      apiJson<ApiMatrixResponse>(`/api/rapifac/clients-api-matrix?exclude_ruc=${FACISAC_RUC}`)
+        .then((res) => {
+          if (active) setData(res);
+        })
+        .catch((err) => {
+          if (active) {
+            showToast(err instanceof Error ? err.message : "Error cargando matriz APIs", "error");
+          }
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+    }, 0);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [showToast]);
+
+  useEffect(() => {
+    const timers = pollTimersRef.current;
+    return () => {
+      timers.forEach((t) => clearInterval(t));
+    };
+  }, []);
 
   const handleAutoSingle = async (c: ApiMatrixClient) => {
     showToast(`Iniciando auto-configuración para ${c.business_name}...`, "info");
@@ -45,7 +96,7 @@ export default function ApisSunatPage() {
       });
       if (d.status === "DONE") {
         showToast(d.step || "API configurada", "success");
-        loadMatrix();
+        void loadMatrix();
         return;
       }
       const timer = setInterval(async () => {
@@ -57,12 +108,13 @@ export default function ApisSunatPage() {
               jr.step || (jr.status === "DONE" ? "API validada" : "Error extrayendo API"),
               jr.status === "DONE" ? "success" : "error"
             );
-            loadMatrix();
+            void loadMatrix();
           }
         } catch {
           clearInterval(timer);
         }
       }, 2000);
+      pollTimersRef.current.push(timer);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Error al auto-configurar", "error");
     }
@@ -96,13 +148,14 @@ export default function ApisSunatPage() {
           if (jr.status === "DONE") {
             clearInterval(poll);
             showToast(jr.step || "Cola masiva completada", "success");
-            loadMatrix();
+            void loadMatrix();
             setTimeout(() => setBatchJob(null), 3500);
           }
         } catch {
           clearInterval(poll);
         }
       }, 1500);
+      pollTimersRef.current.push(poll);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Error iniciando cola masiva", "error");
     }
@@ -117,7 +170,7 @@ export default function ApisSunatPage() {
       );
       if (d.ok) showToast(d.message || "OAuth2 Validado", "success");
       else showToast(d.error || "Error OAuth2", "error");
-      loadMatrix();
+      void loadMatrix();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Error probando token", "error");
     }
@@ -129,6 +182,7 @@ export default function ApisSunatPage() {
       showToast("Completa Client ID y Client Secret", "warning");
       return;
     }
+    setSavingManual(true);
     try {
       const d = await apiJson<{ ok: boolean; error?: string }>("/api/rapifac/manual-config", {
         method: "POST",
@@ -142,9 +196,11 @@ export default function ApisSunatPage() {
       setManualTarget(null);
       if (d.ok) showToast("Credenciales guardadas y validadas", "success");
       else showToast(d.error || "Guardado con error de validación", "warning");
-      loadMatrix();
+      void loadMatrix();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Error guardando API", "error");
+    } finally {
+      setSavingManual(false);
     }
   };
 
@@ -157,108 +213,130 @@ export default function ApisSunatPage() {
   });
 
   const s = data?.summary || { validado: 0, pendiente: 0, error: 0, sin_sol: 0, total: 0 };
+  const batchPct = batchJob
+    ? Math.round(((batchJob.done || 0) / (batchJob.total || 1)) * 100)
+    : 0;
 
   return (
     <div className="space-y-6">
       {/* Banner */}
-      <div className="bg-gradient-to-r from-[#0B2B5E] via-[#0A58A8] to-[#0284C7] text-white rounded-2xl p-6 shadow-md flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <span className="px-2.5 py-0.5 rounded-full bg-white/15 text-[10px] font-bold uppercase">
+      <Card className="bg-gradient-to-r from-[#0B2B5E] via-[#0A58A8] to-[#0284C7] text-white border-0 shadow-md">
+        <CardContent className="p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1.5 min-w-0">
+            <span className="inline-flex px-2.5 py-0.5 rounded-full bg-white/15 text-[10px] font-bold uppercase tracking-wider">
               OAuth2 SUNAT Directo
             </span>
+            <h2 className="text-lg sm:text-xl font-extrabold">
+              Centro de APIs &amp; Credenciales SUNAT por Cliente
+            </h2>
+            <p className="text-xs text-sky-100 max-w-2xl">
+              Extrae, configura y valida automáticamente el Client ID y Client Secret de cada empresa de tu cartera.
+            </p>
           </div>
-          <h2 className="text-lg font-extrabold">Centro de APIs &amp; Credenciales SUNAT por Cliente</h2>
-          <p className="text-xs text-sky-100 max-w-2xl">
-            Extrae, configura y valida automáticamente el Client ID y Client Secret de cada empresa de tu cartera.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={handleAutoBatch}
-            className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold flex items-center gap-2 cursor-pointer"
-          >
-            <Zap className="w-4 h-4" /> Auto-Configurar Pendientes
-          </button>
-          <button
-            type="button"
-            onClick={loadMatrix}
-            className="px-3.5 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} /> Actualizar
-          </button>
-        </div>
-      </div>
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <Button type="button" variant="success" onClick={handleAutoBatch}>
+              <Zap className="w-4 h-4" aria-hidden="true" /> Auto-Configurar Pendientes
+            </Button>
+            <Button type="button" variant="glass" onClick={loadMatrix}>
+              <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} aria-hidden="true" />
+              Actualizar
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
 
       {/* KPIs */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4">
-          <span className="text-xs font-semibold text-slate-500">Conectados (OAuth2 OK)</span>
-          <p className="text-2xl font-extrabold mt-1 text-emerald-600">{s.validado}</p>
-        </div>
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4">
-          <span className="text-xs font-semibold text-slate-500">Pendientes de API</span>
-          <p className="text-2xl font-extrabold mt-1 text-amber-600">{s.pendiente}</p>
-        </div>
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4">
-          <span className="text-xs font-semibold text-slate-500">Con Error / Revisión</span>
-          <p className="text-2xl font-extrabold mt-1 text-rose-600">{s.error}</p>
-        </div>
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4">
-          <span className="text-xs font-semibold text-slate-500">Sin Clave SOL</span>
-          <p className="text-2xl font-extrabold mt-1 text-slate-500">{s.sin_sol}</p>
-        </div>
+        <Card>
+          <CardContent className="p-4">
+            <span className="text-xs font-semibold text-muted-foreground">Conectados (OAuth2 OK)</span>
+            <p className="text-2xl font-extrabold mt-1 text-emerald-600 dark:text-emerald-400 tabular-nums">
+              {s.validado}
+            </p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-4">
+            <span className="text-xs font-semibold text-muted-foreground">Pendientes de API</span>
+            <p className="text-2xl font-extrabold mt-1 text-amber-600 dark:text-amber-400 tabular-nums">
+              {s.pendiente}
+            </p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-4">
+            <span className="text-xs font-semibold text-muted-foreground">Con Error / Revisión</span>
+            <p className="text-2xl font-extrabold mt-1 text-rose-600 dark:text-rose-400 tabular-nums">
+              {s.error}
+            </p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-4">
+            <span className="text-xs font-semibold text-muted-foreground">Sin Clave SOL</span>
+            <p className="text-2xl font-extrabold mt-1 text-muted-foreground tabular-nums">
+              {s.sin_sol}
+            </p>
+          </CardContent>
+        </Card>
       </div>
 
       {/* Batch Progress */}
       {batchJob && (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-sky-200 dark:border-sky-800 p-4 space-y-2.5 shadow-sm">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-bold text-sky-700 dark:text-sky-400">{batchJob.step}</span>
-            <span className="font-mono font-bold">
-              {batchJob.done || 0} / {batchJob.total || 1}
-            </span>
-          </div>
-          <div className="w-full h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-            <div
-              className="h-full bg-gradient-to-r from-sky-500 to-emerald-500 transition-all duration-300"
-              style={{
-                width: `${Math.round(((batchJob.done || 0) / (batchJob.total || 1)) * 100)}%`,
-              }}
+        <Card className="border-sky-300 dark:border-sky-800 shadow-sm">
+          <CardContent className="p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-bold text-sky-700 dark:text-sky-400 truncate">
+                {batchJob.step}
+              </span>
+              <span className="font-mono font-bold tabular-nums shrink-0">
+                {batchJob.done || 0} / {batchJob.total || 1} ({batchPct}%)
+              </span>
+            </div>
+            <Progress
+              value={batchJob.done || 0}
+              max={batchJob.total || 1}
+              aria-label="Progreso de auto-configuración masiva"
+              indicatorClassName="bg-gradient-to-r from-sky-500 to-emerald-500"
             />
-          </div>
-        </div>
+          </CardContent>
+        </Card>
       )}
 
       {/* Table */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-        <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <Card className="overflow-hidden">
+        <div className="p-4 border-b border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="relative w-full sm:w-72">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
-            <input
+            <Search
+              className="w-3.5 h-3.5 text-muted-foreground absolute left-3 top-2.5 pointer-events-none"
+              aria-hidden="true"
+            />
+            <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Buscar empresa o RUC..."
-              className="pl-8 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs w-full"
+              aria-label="Buscar empresa o RUC en centro de APIs"
+              className="pl-8 bg-muted/40"
             />
           </div>
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-semibold"
-          >
-            <option value="ALL">Todos los estados</option>
-            <option value="VALIDADO">Validados (OAuth2)</option>
-            <option value="PENDIENTE">Solo Pendientes</option>
-            <option value="ERROR">Con Error</option>
-            <option value="SIN_SOL">Sin Clave SOL</option>
-          </select>
+
+          <Select value={statusFilter} onValueChange={setStatusFilter}>
+            <SelectTrigger aria-label="Filtrar por estado OAuth2" className="w-full sm:w-48 font-semibold">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="ALL">Todos los estados</SelectItem>
+              <SelectItem value="VALIDADO">Validados (OAuth2)</SelectItem>
+              <SelectItem value="PENDIENTE">Solo Pendientes</SelectItem>
+              <SelectItem value="ERROR">Con Error</SelectItem>
+              <SelectItem value="SIN_SOL">Sin Clave SOL</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="w-full overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase text-[10px] border-b border-slate-200 dark:border-slate-800">
+            <thead className="bg-muted/60 text-muted-foreground uppercase text-[10px] border-b border-border">
               <tr>
                 <th className="py-3 px-4">Empresa / RUC</th>
                 <th className="py-3 px-3 text-center">SOL</th>
@@ -268,113 +346,122 @@ export default function ApisSunatPage() {
                 <th className="py-3 px-4 text-right">Acciones</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+            <tbody className="divide-y divide-border/70">
               {loading && filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-10 text-center text-slate-400">
-                    <Loader2 className="w-4 h-4 animate-spin inline mr-2" /> Cargando matriz...
+                  <td colSpan={6} className="py-10 text-center text-muted-foreground">
+                    <Loader2 className="w-4 h-4 animate-spin inline mr-2" aria-hidden="true" />
+                    Cargando matriz...
                   </td>
                 </tr>
               ) : filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-10 text-center text-slate-400">
+                  <td colSpan={6} className="py-10 text-center text-muted-foreground">
                     No hay clientes que coincidan con el filtro.
                   </td>
                 </tr>
               ) : (
                 filtered.map((c) => (
-                  <tr key={c.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                    <td className="py-3 px-4">
+                  <tr key={c.id} className="hover:bg-muted/40 transition-colors">
+                    <td className="py-3 px-4 min-w-[200px]">
                       <Link
                         href={`/estudio/clientes/${c.id}`}
-                        className="font-bold text-slate-900 dark:text-white hover:text-[#0A58A8] hover:underline block"
+                        className="font-bold text-foreground hover:text-[#0A58A8] dark:hover:text-sky-400 hover:underline block"
                       >
                         {c.business_name}
                       </Link>
-                      <p className="font-mono text-[10px] text-slate-500">
+                      <p className="font-mono text-[10px] text-muted-foreground tabular-nums">
                         RUC {c.ruc} • {c.tax_regime}
                       </p>
                     </td>
                     <td className="py-3 px-3 text-center">
                       {c.has_sol ? (
-                        <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-700 dark:bg-blue-500/15 dark:text-sky-300 font-mono text-[10px] font-bold">
+                        <Badge variant="info" className="rounded px-2 py-0.5 font-mono text-[10px]">
                           {c.sunat_user}
-                        </span>
+                        </Badge>
                       ) : (
-                        <span className="text-[10px] text-slate-400">Falta SOL</span>
+                        <span className="text-[10px] text-muted-foreground">Falta SOL</span>
                       )}
                     </td>
                     <td className="py-3 px-3">
                       {c.has_api ? (
                         <>
                           <p className="font-bold text-[11px]">{c.app_name || "API SUNAT"}</p>
-                          <p className="font-mono text-[10px] text-slate-500">{c.client_id_masked}</p>
+                          <p className="font-mono text-[10px] text-muted-foreground">
+                            {c.client_id_masked}
+                          </p>
                         </>
                       ) : (
-                        <span className="text-[10px] text-slate-400">No extraída</span>
+                        <span className="text-[10px] text-muted-foreground">No extraída</span>
                       )}
                     </td>
                     <td className="py-3 px-3">
                       <div className="flex flex-wrap gap-1">
                         {c.scopes?.length ? (
                           c.scopes.map((sc) => (
-                            <span
-                              key={sc}
-                              className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 dark:bg-sky-500/20 dark:text-sky-300 text-[9px] font-bold"
-                            >
+                            <Badge key={sc} variant="info" className="rounded px-1.5 py-0.5 text-[9px]">
                               {sc}
-                            </span>
+                            </Badge>
                           ))
                         ) : (
-                          <span className="text-slate-400 text-[10px]">-</span>
+                          <span className="text-muted-foreground text-[10px]">-</span>
                         )}
                       </div>
                     </td>
                     <td className="py-3 px-3 text-center">
-                      <span
-                        className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${
+                      <Badge
+                        variant={
                           c.oauth_status === "VALIDADO"
-                            ? "bg-emerald-100 text-emerald-800"
+                            ? "success"
                             : c.oauth_status === "ERROR"
-                            ? "bg-rose-100 text-rose-800"
+                            ? "danger"
                             : c.oauth_status === "SIN_SOL"
-                            ? "bg-slate-100 text-slate-500"
-                            : "bg-amber-100 text-amber-800"
-                        }`}
+                            ? "default"
+                            : "warning"
+                        }
+                        className="text-[10px]"
                       >
                         {c.oauth_status}
-                      </span>
+                      </Badge>
                     </td>
-                    <td className="py-3 px-4 text-right whitespace-nowrap space-x-1">
-                      {c.has_sol && (
-                        <button
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        {c.has_sol && (
+                          <Button
+                            type="button"
+                            variant="success"
+                            size="xs"
+                            onClick={() => handleAutoSingle(c)}
+                            className="text-[10px]"
+                          >
+                            <Zap className="w-3 h-3" aria-hidden="true" /> Auto-Extraer
+                          </Button>
+                        )}
+                        {c.has_api && (
+                          <Button
+                            type="button"
+                            variant="primary"
+                            size="xs"
+                            onClick={() => handleTestOAuth(c.ruc)}
+                            className="text-[10px] bg-sky-600 hover:bg-sky-700"
+                          >
+                            Probar Token
+                          </Button>
+                        )}
+                        <Button
                           type="button"
-                          onClick={() => handleAutoSingle(c)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold cursor-pointer"
+                          variant="outline"
+                          size="xs"
+                          onClick={() => {
+                            setManualTarget(c);
+                            setManualClientId(c.client_id || "");
+                            setManualClientSecret("");
+                          }}
+                          className="text-[10px]"
                         >
-                          <Zap className="w-3 h-3" /> Auto-Extraer
-                        </button>
-                      )}
-                      {c.has_api && (
-                        <button
-                          type="button"
-                          onClick={() => handleTestOAuth(c.ruc)}
-                          className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[10px] font-bold cursor-pointer"
-                        >
-                          Probar Token
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setManualTarget(c);
-                          setManualClientId(c.client_id || "");
-                          setManualClientSecret("");
-                        }}
-                        className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[10px] font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                      >
-                        Editar
-                      </button>
+                          Editar
+                        </Button>
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -382,58 +469,53 @@ export default function ApisSunatPage() {
             </tbody>
           </table>
         </div>
-      </div>
+      </Card>
 
       {/* Modal Manual */}
-      {manualTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
-          <form
-            onSubmit={handleSaveManual}
-            className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 max-w-md w-full p-6 space-y-4 shadow-2xl text-xs"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="font-bold text-sm flex items-center gap-2">
-                <KeyRound className="w-4 h-4 text-[#0A58A8]" /> Credenciales API — {manualTarget.business_name}
-              </h3>
-              <button type="button" onClick={() => setManualTarget(null)} className="cursor-pointer">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div>
-              <label className="font-bold block mb-1">Client ID (SOL)</label>
-              <input
+      <Dialog open={Boolean(manualTarget)} onOpenChange={(open) => !open && setManualTarget(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-[#0A58A8] dark:text-sky-400" aria-hidden="true" />
+              Credenciales API — {manualTarget?.business_name}
+            </DialogTitle>
+            <DialogDescription>
+              Ingresa manualmente el Client ID y Client Secret generados en SUNAT SOL (RUC{" "}
+              {manualTarget?.ruc}).
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handleSaveManual} className="space-y-4 text-xs">
+            <div className="space-y-1.5">
+              <Label htmlFor="manual-client-id">Client ID (SOL)</Label>
+              <Input
+                id="manual-client-id"
                 value={manualClientId}
                 onChange={(e) => setManualClientId(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono"
+                className="font-mono"
               />
             </div>
-            <div>
-              <label className="font-bold block mb-1">Client Secret (SOL)</label>
-              <input
+            <div className="space-y-1.5">
+              <Label htmlFor="manual-client-secret">Client Secret (SOL)</Label>
+              <Input
+                id="manual-client-secret"
                 type="password"
                 value={manualClientSecret}
                 onChange={(e) => setManualClientSecret(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono"
+                className="font-mono"
               />
             </div>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setManualTarget(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 font-semibold cursor-pointer"
-              >
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setManualTarget(null)}>
                 Cancelar
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-xl bg-[#0B2B5E] hover:bg-[#0A58A8] text-white font-bold cursor-pointer"
-              >
+              </Button>
+              <Button type="submit" loading={savingManual}>
                 Guardar y Validar
-              </button>
-            </div>
+              </Button>
+            </DialogFooter>
           </form>
-        </div>
-      )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

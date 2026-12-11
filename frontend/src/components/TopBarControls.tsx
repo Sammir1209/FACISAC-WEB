@@ -2,105 +2,144 @@
 
 import React from "react";
 import { Calendar, Moon, ShieldCheck, Sun, Zap } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useApp } from "@/context/AppContext";
 import { PERIOD_OPTIONS } from "@/lib/api";
 
 export function RegimeBadge({ regime }: { regime: string }) {
-  const map: Record<string, string> = {
-    RER: "bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800",
-    "MYPE Tributario":
-      "bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-sky-300 dark:border-blue-800",
-    "Nuevo RUS":
-      "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800",
-    "Régimen General":
-      "bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-950/40 dark:text-purple-300 dark:border-purple-800",
+  const variantMap: Record<string, "info" | "primary" | "success" | "warning" | "default"> = {
+    RER: "info",
+    "MYPE Tributario": "primary",
+    "Nuevo RUS": "success",
+    "Régimen General": "warning",
   };
   return (
-    <span
-      className={`inline-flex px-2 py-0.5 rounded-md border text-[11px] font-semibold ${
-        map[regime] ||
-        "bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700"
-      }`}
-    >
+    <Badge variant={variantMap[regime] || "default"} className="rounded-md px-2 py-0.5 font-semibold">
       {regime || "Por Definir"}
-    </span>
+    </Badge>
   );
 }
 
 export function TopBarControls({ showPeriod = true }: { showPeriod?: boolean }) {
   const { theme, toggleTheme, systemMode, toggleSystemModeWithConfirm, period, setPeriod } = useApp();
+  const isSunat = systemMode === "SUNAT";
 
   return (
-    <div className="flex flex-wrap items-center gap-2.5">
-      {/* System Mode Pill */}
+    <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 min-w-0">
+      {/* System Mode Switch Pill */}
       <div
-        className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border transition shadow-2xs ${
-          systemMode === "SUNAT"
-            ? "border-rose-300 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30"
-            : "border-amber-300 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30"
+        className={`flex items-center gap-2.5 px-3 py-1.5 rounded-xl border transition-colors shadow-2xs ${
+          isSunat
+            ? "border-rose-300 dark:border-rose-900/60 bg-rose-50/90 dark:bg-rose-950/35"
+            : "border-amber-300 dark:border-amber-900/60 bg-amber-50/90 dark:bg-amber-950/30"
         }`}
       >
         <span
-          className={`w-2.5 h-2.5 rounded-full animate-pulse ${
-            systemMode === "SUNAT" ? "bg-rose-500" : "bg-amber-500"
+          aria-hidden="true"
+          className={`w-2 h-2 rounded-full shrink-0 animate-pulse ${
+            isSunat ? "bg-rose-500" : "bg-amber-500"
           }`}
         />
-        <div className="flex flex-col">
-          <span className="text-[9px] uppercase font-bold text-slate-400 leading-none">Entorno</span>
+        <div className="flex flex-col min-w-0">
+          <span className="text-[9px] uppercase font-bold tracking-wider text-muted-foreground leading-none">
+            Entorno
+          </span>
           <span
-            className={`text-xs font-extrabold flex items-center gap-1 ${
-              systemMode === "SUNAT"
-                ? "text-rose-700 dark:text-rose-400"
-                : "text-amber-700 dark:text-amber-400"
+            className={`text-xs font-extrabold flex items-center gap-1 whitespace-nowrap ${
+              isSunat
+                ? "text-rose-700 dark:text-rose-300"
+                : "text-amber-800 dark:text-amber-300"
             }`}
           >
-            {systemMode === "SUNAT" ? (
+            {isSunat ? (
               <>
-                <Zap className="w-3 h-3" /> SUNAT Activo
+                <Zap className="w-3 h-3 shrink-0" aria-hidden="true" /> SUNAT Activo
               </>
             ) : (
               <>
-                <ShieldCheck className="w-3 h-3" /> Modo Prueba
+                <ShieldCheck className="w-3 h-3 shrink-0" aria-hidden="true" /> Modo Prueba
               </>
             )}
           </span>
         </div>
-        <button
-          type="button"
-          onClick={toggleSystemModeWithConfirm}
-          className="ml-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 shadow-2xs transition cursor-pointer"
-        >
-          Cambiar
-        </button>
+
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <div className="flex items-center pl-1">
+              <Switch
+                size="sm"
+                variant={isSunat ? "danger" : "default"}
+                checked={isSunat}
+                onCheckedChange={() => toggleSystemModeWithConfirm()}
+                aria-label="Alternar modo de entorno SUNAT en producción"
+              />
+            </div>
+          </TooltipTrigger>
+          <TooltipContent>
+            {isSunat
+              ? "Clic para volver a Modo Prueba (simulación segura)"
+              : "Clic para activar envío real a SUNAT"}
+          </TooltipContent>
+        </Tooltip>
       </div>
 
       {/* Period Selector */}
       {showPeriod && (
-        <div className="flex items-center gap-2 bg-slate-100 dark:bg-slate-800 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700">
-          <Calendar className="w-3.5 h-3.5 text-slate-500" />
-          <select
-            value={period}
-            onChange={(e) => setPeriod(e.target.value)}
-            className="bg-transparent text-xs font-semibold focus:outline-none cursor-pointer text-slate-800 dark:text-slate-100"
-          >
-            {PERIOD_OPTIONS.map((p) => (
-              <option key={p.value} value={p.value} className="dark:bg-slate-900">
-                {p.label}
-              </option>
-            ))}
-          </select>
+        <div className="flex items-center gap-1.5">
+          <Select value={period} onValueChange={setPeriod}>
+            <SelectTrigger
+              size="sm"
+              aria-label="Seleccionar periodo tributario"
+              className="w-[152px] sm:w-[164px] bg-card font-semibold"
+            >
+              <span className="flex items-center gap-1.5 truncate">
+                <Calendar className="w-3.5 h-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+                <SelectValue placeholder="Periodo" />
+              </span>
+            </SelectTrigger>
+            <SelectContent>
+              {PERIOD_OPTIONS.map((p) => (
+                <SelectItem key={p.value} value={p.value}>
+                  {p.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
       )}
 
       {/* Theme Toggle */}
-      <button
-        type="button"
-        onClick={toggleTheme}
-        title="Alternar tema claro / oscuro"
-        className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
-      >
-        {theme === "dark" ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-700" />}
-      </button>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            type="button"
+            variant="outline"
+            size="icon-sm"
+            onClick={toggleTheme}
+            aria-label={theme === "dark" ? "Cambiar a tema claro" : "Cambiar a tema oscuro"}
+            className="rounded-xl"
+          >
+            {theme === "dark" ? (
+              <Sun className="w-4 h-4 text-amber-400" aria-hidden="true" />
+            ) : (
+              <Moon className="w-4 h-4 text-slate-700" aria-hidden="true" />
+            )}
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>
+          {theme === "dark" ? "Tema claro" : "Tema oscuro"}
+        </TooltipContent>
+      </Tooltip>
     </div>
   );
 }

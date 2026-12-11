@@ -8,6 +8,7 @@ import concurrent.futures
 import json
 import os
 import sys
+import time
 from datetime import datetime
 
 import httpx
@@ -612,6 +613,578 @@ def _persist_rce_edit_result(
     }
 
 
+SOL_ERROR_SELECTORS = [
+    "#divMensajeError",
+    "#spanMensajeError",
+    "#msgError",
+    ".msgError",
+    ".alert-danger",
+    ".alert-warning",
+    ".text-danger",
+    "[role='alert']",
+    "#divError",
+    "#lblError",
+    "#mensajeError",
+    ".modal.show .modal-body",
+    ".swal2-html-container",
+]
+
+SOL_LOGIN_SPECIFIC_ERROR_SELECTORS = [
+    "#divMensajeError",
+    "#spanMensajeError",
+    "#msgError",
+    ".msgError",
+    "#divError",
+    "#lblError",
+    "#mensajeError",
+]
+
+SOL_CAPTCHA_SELECTORS = [
+    "#txtCodigo",
+    "#imgCaptcha",
+    "img[src*='captcha']",
+    "iframe[src*='recaptcha']",
+    ".g-recaptcha",
+]
+
+SOL_VERIFICATION_SELECTORS = [
+    "#txtCodigoVerificacion",
+    "input[name*='codigoVerificacion']",
+    "input[id*='CodigoVerificacion']",
+]
+
+
+def _log_job(job_state: dict | None, msg: str, step: str | bool | None = None) -> None:
+    """Agrega una entrada con marca de tiempo a job_state['logs'] y opcionalmente actualiza job_state['step']."""
+    if job_state is None:
+        return
+    ts = datetime.now().strftime("%H:%M:%S")
+    job_state.setdefault("logs", []).append(f"[{ts}] {msg}")
+    if step is True:
+        job_state["step"] = msg
+    elif isinstance(step, str) and step:
+        job_state["step"] = step
+
+
+def _safe_page_url(page) -> str:
+    try:
+        return str(getattr(page, "url", "") or "")
+    except Exception:
+        return ""
+
+
+def _safe_page_title(page) -> str:
+    if not hasattr(page, "title"):
+        return ""
+    try:
+        return str(page.title() or "").strip()
+    except Exception:
+        return ""
+
+
+def _safe_wait_for_load_state(page, state: str = "domcontentloaded", timeout: int = 5000) -> None:
+    if not hasattr(page, "wait_for_load_state"):
+        return
+    try:
+        page.wait_for_load_state(state, timeout=timeout)
+    except Exception:
+        pass
+
+
+def _safe_locator_is_visible(loc) -> bool:
+    if loc is None:
+        return False
+    try:
+        if hasattr(loc, "count") and loc.count() <= 0:
+            return False
+        target = loc.first if hasattr(loc, "first") else loc
+        if hasattr(target, "is_visible"):
+            return bool(target.is_visible())
+        return False
+    except Exception:
+        return False
+
+
+def _safe_locator_text(loc) -> str:
+    if loc is None:
+        return ""
+    try:
+        if hasattr(loc, "inner_text"):
+            txt = loc.inner_text()
+            if txt:
+                return str(txt).strip()
+    except Exception:
+        pass
+    try:
+        if hasattr(loc, "text_content"):
+            txt = loc.text_content()
+            if txt:
+                return str(txt).strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _is_meaningful_error_text(txt: str) -> bool:
+    """Ignora marcadores triviales de campo requerido o puntuación (p. ej. '*')."""
+    if not txt:
+        return False
+    stripped = str(txt).strip(" *•:-.,!¡?¿\t\r\n")
+    return len(stripped) >= 4 and any(ch.isalnum() for ch in str(txt))
+
+
+def _extract_visible_selector_text(page, selectors: list[str]) -> str:
+    for sel in selectors:
+        try:
+            loc = page.locator(sel)
+        except Exception:
+            continue
+        try:
+            cnt = loc.count() if hasattr(loc, "count") else 0
+        except Exception:
+            cnt = 0
+        if cnt <= 0:
+            continue
+        if cnt > 1 and hasattr(loc, "nth"):
+            for idx in range(min(cnt, 10)):
+                try:
+                    item = loc.nth(idx)
+                    if hasattr(item, "is_visible") and item.is_visible():
+                        txt = _safe_locator_text(item)
+                        if _is_meaningful_error_text(txt):
+                            return txt
+                except Exception:
+                    continue
+        else:
+            target = loc.first if hasattr(loc, "first") else loc
+            try:
+                if hasattr(target, "is_visible") and target.is_visible():
+                    txt = _safe_locator_text(target)
+                    if _is_meaningful_error_text(txt):
+                        return txt
+            except Exception:
+                continue
+    return ""
+
+
+def _any_selector_visible(page, selectors: list[str]) -> bool:
+    for sel in selectors:
+        try:
+            loc = page.locator(sel)
+        except Exception:
+            continue
+        try:
+            cnt = loc.count() if hasattr(loc, "count") else 0
+        except Exception:
+            cnt = 0
+        if cnt <= 0:
+            continue
+        if cnt > 1 and hasattr(loc, "nth"):
+            for idx in range(min(cnt, 10)):
+                try:
+                    item = loc.nth(idx)
+                    if hasattr(item, "is_visible") and item.is_visible():
+                        return True
+                except Exception:
+                    continue
+        else:
+            if _safe_locator_is_visible(loc):
+                return True
+    return False
+
+
+SOL_ERROR_INDICATORS = (
+    "error",
+    "inválid",
+    "invalido",
+    "invalida",
+    "invalid",
+    "incorrect",
+    "bloquead",
+    "caduc",
+    "expir",
+    "denegad",
+    "rechaz",
+    "clave",
+    "contraseña",
+    "contrasena",
+    "usuario",
+    "ruc",
+    "no existe",
+    "no autoriz",
+    "suspendid",
+    "deshabilitad",
+    "fall",
+    "intente",
+    "temporalmente",
+    "tiempo de espera",
+    "503",
+    "502",
+    "504",
+    "429",
+    "timeout",
+    "servicio no disponible",
+    "mantenimiento",
+    "inesperado",
+)
+
+
+def _has_sol_error_indicator(text: str) -> bool:
+    low = (text or "").lower()
+    return any(k in low for k in SOL_ERROR_INDICATORS)
+
+
+def _classify_sol_error_text(text: str) -> str:
+    low = (text or "").lower()
+    retryable_keywords = (
+        "error interno",
+        "temporalmente",
+        "tiempo de espera",
+        "503",
+        "502",
+        "504",
+        "429",
+        "intente nuevamente",
+        "vuelva a intentar",
+        "timeout",
+        "servicio no disponible",
+        "servicio",
+        "servidor",
+        "mantenimiento",
+        "inesperado",
+        "intente más tarde",
+        "intente mas tarde",
+        "conexión",
+        "conexion",
+        "sesión expirada",
+        "sesion expirada",
+    )
+    if any(k in low for k in retryable_keywords):
+        return "RETRYABLE_ERROR"
+    return "FATAL_ERROR"
+
+
+def _format_sol_diagnostics(
+    page,
+    http_errors: list[dict] | None = None,
+    dialog_messages: list | None = None,
+    detail: str = "",
+) -> str:
+    url = _safe_page_url(page)
+    parts = [f"URL={url or 'desconocida'}"]
+    title = _safe_page_title(page)
+    if title:
+        parts.append(f"Title={title}")
+    if http_errors:
+        latest_http = http_errors[-1]
+        parts.append(f"HTTP={latest_http.get('status')} ({latest_http.get('url', '')})")
+    if dialog_messages:
+        last_d = dialog_messages[-1]
+        last_msg = last_d.get("message", "") if isinstance(last_d, dict) else str(last_d)
+        if last_msg:
+            parts.append(f"Alerta='{last_msg}'")
+    if detail and detail != url:
+        parts.append(f"Detalle={detail}")
+    return ", ".join(parts)
+
+
+def _capture_login_error_screenshot(page, ruc: str, job_state: dict) -> str | None:
+    try:
+        os.makedirs(EVIDENCIAS_DIR, exist_ok=True)
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        shot_name = f"ERROR_LOGIN_{ruc}_{ts}.png"
+        shot_path = os.path.join(EVIDENCIAS_DIR, shot_name)
+        if hasattr(page, "screenshot"):
+            page.screenshot(path=shot_path, full_page=True)
+            _log_job(job_state, f"Captura diagnóstica de error SOL guardada: {shot_name}")
+            return shot_name
+    except Exception as shot_exc:
+        _log_job(job_state, f"No se pudo guardar captura diagnóstica de login: {shot_exc}")
+    return None
+
+
+def _attach_dialog_handler(page, dialog_messages: list, job_state: dict | None = None):
+    def _on_dialog(dialog):
+        msg = ""
+        try:
+            msg = str(getattr(dialog, "message", "") or "").strip()
+        except Exception:
+            msg = ""
+        if msg:
+            dialog_messages.append({"message": msg, "url": _safe_page_url(page)})
+            if job_state is not None:
+                _log_job(job_state, f"Diálogo JS SUNAT: {msg}")
+        try:
+            dialog.accept()
+        except Exception:
+            pass
+
+    if hasattr(page, "on"):
+        try:
+            page.on("dialog", _on_dialog)
+        except Exception:
+            pass
+    return _on_dialog
+
+
+def _inspect_sol_login_state(
+    page,
+    http_errors: list[dict] | None = None,
+    dialog_messages: list | None = None,
+) -> tuple[str, str]:
+    """Inspecciona el estado de login SOL sin bloquearse en wait_for_url rígidos."""
+    url = _safe_page_url(page)
+    on_emenu = url.startswith("https://e-menu.sunat.gob.pe") and "api-seguridad.sunat.gob.pe" not in url
+
+    if dialog_messages:
+        error_dialogs = []
+        for entry in dialog_messages:
+            if isinstance(entry, dict):
+                msg = str(entry.get("message", "") or "").strip()
+                entry_url = str(entry.get("url", "") or "")
+            else:
+                msg = str(entry or "").strip()
+                entry_url = ""
+            if not msg:
+                continue
+            msg_on_emenu = on_emenu or (
+                entry_url.startswith("https://e-menu.sunat.gob.pe")
+                and "api-seguridad.sunat.gob.pe" not in entry_url
+            )
+            if msg_on_emenu and not _has_sol_error_indicator(msg):
+                continue
+            error_dialogs.append(msg)
+        if error_dialogs:
+            diag_msg = " | ".join(error_dialogs)
+            return _classify_sol_error_text(diag_msg), f"Diálogo JS SUNAT en login SOL: {diag_msg}"
+
+    selectors = SOL_LOGIN_SPECIFIC_ERROR_SELECTORS if on_emenu else SOL_ERROR_SELECTORS
+    err_txt = _extract_visible_selector_text(page, selectors)
+    if err_txt:
+        return _classify_sol_error_text(err_txt), f"SUNAT rechazó el inicio de sesión SOL: {err_txt}"
+
+    if _any_selector_visible(page, SOL_CAPTCHA_SELECTORS):
+        return (
+            "CAPTCHA_REQUIRED",
+            "SUNAT solicitó verificación CAPTCHA en api-seguridad.sunat.gob.pe",
+        )
+
+    if _any_selector_visible(page, ["#btnWithOutCode"]):
+        return (
+            "AUTH_METHOD_NO_CODE",
+            "Pantalla 'Método de Autenticación' detectada (#btnWithOutCode)",
+        )
+
+    if _any_selector_visible(page, SOL_VERIFICATION_SELECTORS):
+        return (
+            "VERIFICATION_REQUIRED",
+            "SUNAT solicitó código de verificación (2FA) sin opción 'Continuar sin código' en api-seguridad.sunat.gob.pe",
+        )
+
+    if http_errors:
+        for err in reversed(http_errors):
+            try:
+                status = int(err.get("status", 0) or 0)
+            except (TypeError, ValueError):
+                status = 0
+            err_url = str(err.get("url", "") or "api-seguridad.sunat.gob.pe")
+            if status >= 500 or status == 429:
+                return "RETRYABLE_ERROR", f"HTTP {status} en {err_url}"
+
+    if on_emenu:
+        return "SUCCESS", url
+
+    return "PENDING", url
+
+
+def _perform_sol_login(
+    login_page,
+    ruc: str,
+    user: str,
+    password: str,
+    client_name: str,
+    job_state: dict,
+    max_attempts: int = 2,
+    poll_interval_ms: int = 300,
+    redirect_timeout_ms: int = 22000,
+) -> None:
+    """Ejecuta el login SOL con sondeo responsivo, detección de errores/challenges y reintento acotado."""
+    http_errors: list[dict] = []
+    dialog_messages: list[str] = []
+    _attach_dialog_handler(login_page, dialog_messages, job_state=job_state)
+
+    def _on_response(resp):
+        try:
+            status = int(getattr(resp, "status", 0) or 0)
+            resp_url = str(getattr(resp, "url", "") or "")
+        except Exception:
+            return
+        if status >= 400 and (
+            "api-seguridad.sunat.gob.pe" in resp_url
+            or "e-menu.sunat.gob.pe" in resp_url
+            or not resp_url
+        ):
+            http_errors.append({"status": status, "url": resp_url})
+            _log_job(job_state, f"Respuesta HTTP {status} en login SOL: {resp_url}")
+
+    if hasattr(login_page, "on"):
+        try:
+            login_page.on("response", _on_response)
+        except Exception:
+            pass
+
+    attempts = max(1, int(max_attempts))
+    poll_ms = max(1, int(poll_interval_ms))
+    max_polls = max(1, (int(redirect_timeout_ms) + poll_ms - 1) // poll_ms)
+
+    for attempt in range(1, attempts + 1):
+        http_errors.clear()
+        dialog_messages.clear()
+        clicked_no_code = False
+
+        _log_job(
+            job_state,
+            f"Ingresando a SUNAT Operaciones en Línea (intento {attempt}/{attempts})...",
+            step="Ingresando a SUNAT Operaciones en Línea...",
+        )
+
+        try:
+            login_page.goto(
+                "https://e-menu.sunat.gob.pe/cl-ti-itmenu/MenuInternet.htm",
+                wait_until="domcontentloaded",
+                timeout=25000,
+            )
+
+            already_logged_in = any(
+                _safe_locator_is_visible(login_page.locator(sel))
+                for sel in ("#btnSalir", "#ifrVCE")
+            )
+            if already_logged_in:
+                _log_job(job_state, f"Sesión SOL ya activa en {_safe_page_url(login_page)}.")
+                return
+
+            login_page.wait_for_selector("#txtRuc", timeout=18000)
+
+            _log_job(
+                job_state,
+                f"Autenticando RUC {ruc} ({client_name})...",
+                step=f"Autenticando RUC {ruc} ({client_name})...",
+            )
+            login_page.fill("#txtRuc", ruc)
+            login_page.fill("#txtUsuario", user)
+            login_page.fill("#txtContrasena", password)
+            dialog_messages.clear()
+            login_page.click("#btnAceptar")
+        except Exception as nav_exc:
+            state, detail = _inspect_sol_login_state(
+                login_page, http_errors=http_errors, dialog_messages=dialog_messages
+            )
+            if state in ("FATAL_ERROR", "CAPTCHA_REQUIRED", "VERIFICATION_REQUIRED"):
+                _log_job(job_state, f"Login SOL detenido ({state}): {detail}")
+                _capture_login_error_screenshot(login_page, ruc, job_state)
+                raise RuntimeError(detail)
+            diag = _format_sol_diagnostics(login_page, http_errors, dialog_messages, str(nav_exc))
+            if attempt < attempts:
+                _log_job(
+                    job_state,
+                    f"Fallo transitorio en carga/envío de login SOL (intento {attempt}/{attempts}): {diag}. Reintentando...",
+                    step=f"Reintentando ingreso SOL ({attempt + 1}/{attempts})...",
+                )
+                continue
+            _capture_login_error_screenshot(login_page, ruc, job_state)
+            raise RuntimeError(f"Error en login SOL tras {attempts} intentos: {diag}") from nav_exc
+
+        start_mono = time.monotonic()
+        retry_requested = False
+        last_detail = ""
+
+        for poll_idx in range(max_polls + 1):
+            state, detail = _inspect_sol_login_state(
+                login_page, http_errors=http_errors, dialog_messages=dialog_messages
+            )
+            last_detail = detail
+
+            if state == "SUCCESS":
+                _safe_wait_for_load_state(login_page, "domcontentloaded", timeout=5000)
+                post_url = _safe_page_url(login_page)
+                if not post_url.startswith("https://e-menu.sunat.gob.pe") or "api-seguridad.sunat.gob.pe" in post_url:
+                    _log_job(
+                        job_state,
+                        f"Rebote post-redirección detectado tras wait_for_load_state: {post_url}. Continuando sondeo...",
+                    )
+                    post_state, post_detail = _inspect_sol_login_state(
+                        login_page, http_errors=http_errors, dialog_messages=dialog_messages
+                    )
+                    last_detail = post_detail or post_url
+                    if post_state in ("FATAL_ERROR", "CAPTCHA_REQUIRED", "VERIFICATION_REQUIRED"):
+                        diag = _format_sol_diagnostics(login_page, http_errors, dialog_messages)
+                        _log_job(job_state, f"Login SOL detenido ({post_state}): {post_detail} | {diag}")
+                        _capture_login_error_screenshot(login_page, ruc, job_state)
+                        raise RuntimeError(post_detail)
+                    if post_state == "RETRYABLE_ERROR":
+                        diag = _format_sol_diagnostics(login_page, http_errors, dialog_messages)
+                        _log_job(
+                            job_state,
+                            f"Error transitorio tras rebote en login SOL (intento {attempt}/{attempts}): {post_detail} | {diag}",
+                        )
+                        retry_requested = True
+                        break
+                else:
+                    _log_job(
+                        job_state,
+                        f"Login SOL exitoso hacia {post_url} (intento {attempt}/{attempts}).",
+                    )
+                    return
+
+            if state == "AUTH_METHOD_NO_CODE":
+                if not clicked_no_code:
+                    clicked_no_code = True
+                    _log_job(
+                        job_state,
+                        "Superando pantalla 'Método de Autenticación' (Continuar sin código)...",
+                        step="Superando pantalla 'Método de Autenticación' (Continuar sin código)...",
+                    )
+                    try:
+                        login_page.click("#btnWithOutCode")
+                    except Exception as click_exc:
+                        _log_job(job_state, f"Aviso al pulsar #btnWithOutCode: {click_exc}")
+            elif state in ("FATAL_ERROR", "CAPTCHA_REQUIRED", "VERIFICATION_REQUIRED"):
+                diag = _format_sol_diagnostics(login_page, http_errors, dialog_messages)
+                _log_job(job_state, f"Login SOL detenido ({state}): {detail} | {diag}")
+                _capture_login_error_screenshot(login_page, ruc, job_state)
+                raise RuntimeError(detail)
+            elif state == "RETRYABLE_ERROR":
+                diag = _format_sol_diagnostics(login_page, http_errors, dialog_messages)
+                _log_job(
+                    job_state,
+                    f"Error transitorio en login SOL (intento {attempt}/{attempts}): {detail} | {diag}",
+                )
+                retry_requested = True
+                break
+
+            if poll_idx >= max_polls:
+                break
+            if ((time.monotonic() - start_mono) * 1000.0) >= redirect_timeout_ms:
+                break
+            login_page.wait_for_timeout(poll_ms)
+
+        diag = _format_sol_diagnostics(login_page, http_errors, dialog_messages, last_detail)
+        if attempt < attempts:
+            _log_job(
+                job_state,
+                f"Redirección SOL estancada o error transitorio en intento {attempt}/{attempts} ({diag}). Reintentando desde MenuInternet.htm...",
+                step=f"Reintentando ingreso SOL ({attempt + 1}/{attempts})...",
+            )
+            continue
+
+        _capture_login_error_screenshot(login_page, ruc, job_state)
+        if retry_requested and last_detail:
+            raise RuntimeError(f"Login SOL falló tras {attempts} intentos: {last_detail} ({diag})")
+        raise RuntimeError(
+            f"Tiempo de espera agotado esperando redirección SOL a e-menu.sunat.gob.pe tras {attempts} intentos ({diag})"
+        )
+
+
 def run_rce_flow_for_client(client_id: int, period: str, job_state: dict, max_edits: int | None = None):
     """Ejecuta el flujo completo de ingreso, superación de notificaciones, SIRE RCE y captura."""
     try:
@@ -653,327 +1226,383 @@ def run_rce_flow_for_client(client_id: int, period: str, job_state: dict, max_ed
 
     try:
         with sync_playwright() as p:
-            job_state["step"] = "Abriendo navegador Chromium..."
+            _log_job(job_state, "Abriendo navegador Chromium...", step="Abriendo navegador Chromium...")
             browser = p.chromium.launch(headless=False, args=["--start-maximized"])
-            context = browser.new_context(
-                viewport={"width": 1600, "height": 950},
-                user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-            )
-            login_page = context.new_page()
-            login_page.on("dialog", lambda d: d.accept())
-            sire_auth = {"token": None}
+            try:
+                context = browser.new_context(
+                    viewport={"width": 1600, "height": 950},
+                    user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                )
+                login_page = context.new_page()
+                sire_auth = {"token": None}
 
-            def _capture_sire_auth(req):
-                if "api-sire.sunat.gob.pe" in req.url and not sire_auth["token"]:
-                    auth = req.headers.get("authorization") or req.headers.get("Authorization")
-                    if auth and auth.lower().startswith("bearer "):
-                        sire_auth["token"] = auth
+                def _capture_sire_auth(req):
+                    req_url = str(getattr(req, "url", "") or "")
+                    if "api-sire.sunat.gob.pe" in req_url:
+                        headers = getattr(req, "headers", None) or {}
+                        auth = headers.get("authorization") or headers.get("Authorization")
+                        if auth and auth.lower().startswith("bearer "):
+                            if sire_auth["token"] != auth:
+                                sire_auth["token"] = auth
+                                _log_job(job_state, "Token Bearer de api-sire.sunat.gob.pe capturado/actualizado.")
 
-            login_page.on("request", _capture_sire_auth)
-
-            job_state["step"] = "Ingresando a SUNAT Operaciones en Línea..."
-            login_page.goto("https://e-menu.sunat.gob.pe/cl-ti-itmenu/MenuInternet.htm", wait_until="domcontentloaded", timeout=30000)
-            login_page.wait_for_selector("#txtRuc", timeout=20000)
-
-            job_state["step"] = f"Autenticando RUC {ruc} ({client['business_name']})..."
-            login_page.fill("#txtRuc", ruc)
-            login_page.fill("#txtUsuario", user)
-            login_page.fill("#txtContrasena", password)
-            login_page.click("#btnAceptar")
-
-            # Pantalla intermedia 1: Método de Autenticación (#btnWithOutCode) o error de credenciales SOL
-            for _ in range(25):
-                login_page.wait_for_timeout(1000)
-                try:
-                    err_el = login_page.locator("#divMensajeError, .alert-danger, #spanMensajeError").first
-                    if err_el.count() > 0 and err_el.is_visible():
-                        err_txt = err_el.inner_text().strip()
-                        if err_txt:
-                            raise RuntimeError(f"SUNAT rechazó el inicio de sesión SOL: {err_txt}")
-                except RuntimeError:
-                    raise
-                except Exception:
-                    pass
-                try:
-                    if login_page.locator("#btnWithOutCode").is_visible():
-                        job_state["step"] = "Superando pantalla 'Método de Autenticación' (Continuar sin código)..."
-                        login_page.click("#btnWithOutCode")
-                except Exception:
-                    pass
-                if (login_page.url or "").startswith("https://e-menu.sunat.gob.pe"):
-                    break
-
-            if not (login_page.url or "").startswith("https://e-menu.sunat.gob.pe"):
-                login_page.wait_for_url("https://e-menu.sunat.gob.pe/**", wait_until="domcontentloaded", timeout=30000)
-            job_state["step"] = "Menú SOL cargado. Verificando modales de notificación..."
-            login_page.wait_for_timeout(1500)
-
-            # Pantalla intermedia 2: iframe #ifrVCE (Buzón Electrónico o Validar Datos de Contacto)
-            ifr = login_page.locator("#ifrVCE")
-            if ifr.count() > 0 and ifr.is_visible():
-                frame = login_page.frame_locator("#ifrVCE")
-                try:
-                    if frame.get_by_text("Finalizar").count() > 0:
-                        job_state["step"] = "Omitiendo diálogo 'Informativo' de datos de contacto..."
-                        frame.get_by_text("Finalizar").first.click(timeout=5000)
-                        login_page.wait_for_timeout(600)
-                    if frame.get_by_text("Continuar sin confirmar").count() > 0:
-                        job_state["step"] = "Omitiendo 'Validar datos de contacto'..."
-                        frame.get_by_text("Continuar sin confirmar").first.click(timeout=5000, force=True)
-                    elif frame.get_by_text("Ver más tarde").count() > 0:
-                        job_state["step"] = "Omitiendo aviso de Buzón Electrónico..."
-                        frame.get_by_text("Ver más tarde").first.click(timeout=5000, force=True)
-                except Exception:
-                    pass
-                login_page.wait_for_timeout(1000)
-
-            # Navegar directamente a SIRE -> Registro de Compras Electrónico -> Gestión de Compras (60.2.2.1.1)
-            job_state["step"] = "Abriendo SIRE -> Gestión de Compras (60.2.2.1.1)..."
-            login_page.goto(
-                "https://e-menu.sunat.gob.pe/cl-ti-itmenu/MenuInternet.htm?action=execute&code=60.2.2.1.1&s=ww1",
-                wait_until="domcontentloaded",
-                timeout=25000,
-            )
-            login_page.wait_for_timeout(2000)
-
-            app_frame = None
-            for _ in range(25):
-                for fr in login_page.frames:
+                if hasattr(login_page, "on"):
                     try:
-                        if fr.locator("ng-select[formcontrolname='anio']").count() > 0:
-                            app_frame = fr
-                            break
+                        login_page.on("request", _capture_sire_auth)
                     except Exception:
                         pass
-                if app_frame:
-                    break
-                login_page.wait_for_timeout(1000)
-            if not app_frame:
-                app_frame = login_page.frame_locator("#iframeApplication")
-                app_frame.locator("ng-select[formcontrolname='anio']").wait_for(timeout=15000)
 
-            def _dismiss_sire_modals():
-                for _ in range(4):
-                    try:
-                        mb = app_frame.locator("ngb-modal-window button:has-text('Aceptar'), ngb-modal-window button:has-text('Cerrar'), ngb-modal-window button:has-text('Si'), ngb-modal-window button:has-text('Sí'), ngb-modal-window button").first
-                        if mb.count() > 0 and mb.is_visible():
-                            mb.click(timeout=3000)
-                            login_page.wait_for_timeout(600)
-                        else:
-                            break
-                    except Exception:
+                _perform_sol_login(
+                    login_page,
+                    ruc=ruc,
+                    user=user,
+                    password=password,
+                    client_name=client["business_name"],
+                    job_state=job_state,
+                )
+
+                _log_job(
+                    job_state,
+                    "Menú SOL cargado. Verificando modales de notificación...",
+                    step="Menú SOL cargado. Verificando modales de notificación...",
+                )
+
+                # Pantalla intermedia 2: iframe #ifrVCE (Buzón Electrónico o Validar Datos de Contacto)
+                ifr_visible = False
+                for poll_i in range(5):
+                    ifr = login_page.locator("#ifrVCE")
+                    if _safe_locator_is_visible(ifr):
+                        ifr_visible = True
                         break
+                    if poll_i < 4:
+                        login_page.wait_for_timeout(250)
 
-            # Modal informativo inicial del SIRE
-            login_page.wait_for_timeout(1200)
-            _dismiss_sire_modals()
+                if ifr_visible:
+                    frame = login_page.frame_locator("#ifrVCE")
+                    try:
+                        if frame.get_by_text("Finalizar").count() > 0:
+                            _log_job(
+                                job_state,
+                                "Omitiendo diálogo 'Informativo' de datos de contacto...",
+                                step="Omitiendo diálogo 'Informativo' de datos de contacto...",
+                            )
+                            frame.get_by_text("Finalizar").first.click(timeout=5000)
+                            login_page.wait_for_timeout(300)
+                        if frame.get_by_text("Continuar sin confirmar").count() > 0:
+                            _log_job(
+                                job_state,
+                                "Omitiendo 'Validar datos de contacto'...",
+                                step="Omitiendo 'Validar datos de contacto'...",
+                            )
+                            frame.get_by_text("Continuar sin confirmar").first.click(timeout=5000, force=True)
+                        elif frame.get_by_text("Ver más tarde").count() > 0:
+                            _log_job(
+                                job_state,
+                                "Omitiendo aviso de Buzón Electrónico...",
+                                step="Omitiendo aviso de Buzón Electrónico...",
+                            )
+                            frame.get_by_text("Ver más tarde").first.click(timeout=5000, force=True)
+                    except Exception:
+                        pass
+                    login_page.wait_for_timeout(300)
 
-            def _select_ng_option(control_name: str, option_text: str):
-                sel = app_frame.locator(f"ng-select[formcontrolname='{control_name}']")
-                for _ in range(4):
-                    _dismiss_sire_modals()
-                    sel.click()
-                    login_page.wait_for_timeout(500)
-                    opt = app_frame.locator(".ng-option", has_text=option_text).first
-                    if opt.count() > 0 and opt.is_visible():
-                        opt.click()
-                        return
-                    login_page.wait_for_timeout(800)
-                raise RuntimeError(f"No se encontró la opción '{option_text}' en SIRE ({control_name}). Verifica si el contribuyente tiene SIRE habilitado.")
+                # Navegar directamente a SIRE -> Registro de Compras Electrónico -> Gestión de Compras (60.2.2.1.1)
+                _log_job(
+                    job_state,
+                    "Abriendo SIRE -> Gestión de Compras (60.2.2.1.1)...",
+                    step="Abriendo SIRE -> Gestión de Compras (60.2.2.1.1)...",
+                )
+                login_page.goto(
+                    "https://e-menu.sunat.gob.pe/cl-ti-itmenu/MenuInternet.htm?action=execute&code=60.2.2.1.1&s=ww1",
+                    wait_until="domcontentloaded",
+                    timeout=25000,
+                )
 
-            job_state["step"] = f"Seleccionando periodo {year} - {month_code}..."
-            _select_ng_option("anio", year)
-            login_page.wait_for_timeout(500)
-            _select_ng_option("mes", month_code)
-            login_page.wait_for_timeout(400)
-            app_frame.get_by_role("button", name="Aceptar").first.click()
-            login_page.wait_for_timeout(1500)
-            _dismiss_sire_modals()
+                post_sire_url = _safe_page_url(login_page)
+                if "api-seguridad.sunat.gob.pe" in post_sire_url:
+                    _log_job(
+                        job_state,
+                        f"Sesión SOL rebotó a api-seguridad.sunat.gob.pe al abrir SIRE ({post_sire_url}).",
+                    )
+                    raise RuntimeError(
+                        f"La sesión SOL expiró o rebotó a api-seguridad.sunat.gob.pe al abrir SIRE ({post_sire_url})."
+                    )
 
-            job_state["step"] = "Abriendo Propuesta del RCE..."
-            app_frame.get_by_text("Propuesta del RCE").first.wait_for(timeout=20000)
-            app_frame.get_by_text("Propuesta del RCE").first.click()
-            login_page.wait_for_timeout(2500)
+                app_frame = None
+                for frame_poll in range(60):
+                    cur_url = _safe_page_url(login_page)
+                    if "api-seguridad.sunat.gob.pe" in cur_url:
+                        _log_job(
+                            job_state,
+                            f"Sesión SOL rebotó a api-seguridad.sunat.gob.pe esperando frame SIRE ({cur_url}).",
+                        )
+                        raise RuntimeError(
+                            f"La sesión SOL expiró o rebotó a api-seguridad.sunat.gob.pe cargando SIRE ({cur_url})."
+                        )
+                    for fr in login_page.frames:
+                        try:
+                            if fr.locator("ng-select[formcontrolname='anio']").count() > 0:
+                                app_frame = fr
+                                break
+                        except Exception:
+                            pass
+                    if app_frame:
+                        break
+                    if frame_poll < 59:
+                        login_page.wait_for_timeout(250)
+                if not app_frame:
+                    app_frame = login_page.frame_locator("#iframeApplication")
+                    app_frame.locator("ng-select[formcontrolname='anio']").wait_for(timeout=15000)
+                _log_job(job_state, "Módulo SIRE RCE listo en pantalla.")
 
-            # Cambiar selector a 100 registros por página si existe
-            select_100 = app_frame.locator("select").first
-            if select_100.count() > 0:
-                try:
-                    select_100.select_option("100")
-                    login_page.wait_for_timeout(1500)
-                except Exception:
-                    pass
+                def _dismiss_sire_modals():
+                    for _ in range(4):
+                        try:
+                            mb = app_frame.locator("ngb-modal-window button:has-text('Aceptar'), ngb-modal-window button:has-text('Cerrar'), ngb-modal-window button:has-text('Si'), ngb-modal-window button:has-text('Sí'), ngb-modal-window button").first
+                            if mb.count() > 0 and mb.is_visible():
+                                mb.click(timeout=3000)
+                                login_page.wait_for_timeout(300)
+                            else:
+                                break
+                        except Exception:
+                            break
 
-            def _ensure_100_rows():
+                # Modal informativo inicial del SIRE
+                login_page.wait_for_timeout(300)
+                _dismiss_sire_modals()
+
+                def _select_ng_option(control_name: str, option_text: str):
+                    sel = app_frame.locator(f"ng-select[formcontrolname='{control_name}']")
+                    for _ in range(4):
+                        _dismiss_sire_modals()
+                        sel.click()
+                        opt = app_frame.locator(".ng-option", has_text=option_text).first
+                        for _ in range(8):
+                            if opt.count() > 0 and opt.is_visible():
+                                opt.click()
+                                return
+                            login_page.wait_for_timeout(150)
+                        login_page.wait_for_timeout(300)
+                    raise RuntimeError(f"No se encontró la opción '{option_text}' en SIRE ({control_name}). Verifica si el contribuyente tiene SIRE habilitado.")
+
+                _log_job(
+                    job_state,
+                    f"Seleccionando periodo {year} - {month_code}...",
+                    step=f"Seleccionando periodo {year} - {month_code}...",
+                )
+                _select_ng_option("anio", year)
+                login_page.wait_for_timeout(250)
+                _select_ng_option("mes", month_code)
+                login_page.wait_for_timeout(200)
+                app_frame.get_by_role("button", name="Aceptar").first.click()
+                login_page.wait_for_timeout(600)
+                _dismiss_sire_modals()
+
+                _log_job(job_state, "Abriendo Propuesta del RCE...", step="Abriendo Propuesta del RCE...")
+                app_frame.get_by_text("Propuesta del RCE").first.wait_for(timeout=20000)
+                app_frame.get_by_text("Propuesta del RCE").first.click()
+                login_page.wait_for_timeout(1000)
+
+                # Cambiar selector a 100 registros por página si existe
+                select_100 = app_frame.locator("select").first
                 if select_100.count() > 0:
                     try:
-                        sel_txt = select_100.evaluate("el => el.options[el.selectedIndex] ? el.options[el.selectedIndex].text.trim() : ''")
-                        if sel_txt != "100":
-                            select_100.select_option(label="100")
-                            login_page.wait_for_timeout(800)
-                            return True
+                        select_100.select_option("100")
+                        login_page.wait_for_timeout(800)
                     except Exception:
                         pass
-                return False
 
-            # Escaneo rápido por página y traslado de Base Imp Dest Grav / IGV IPM Dest Grav -> Dest No Grav
-            edited_count = 0
-            turbo_ok = False
+                def _ensure_100_rows():
+                    if select_100.count() > 0:
+                        try:
+                            sel_txt = select_100.evaluate("el => el.options[el.selectedIndex] ? el.options[el.selectedIndex].text.trim() : ''")
+                            if sel_txt != "100":
+                                select_100.select_option(label="100")
+                                login_page.wait_for_timeout(600)
+                                return True
+                        except Exception:
+                            pass
+                    return False
 
-            if sire_auth["token"]:
-                try:
-                    def _run_turbo():
-                        return asyncio.run(
-                            _turbo_api_move_to_no_grav(
-                                sire_auth["token"],
-                                f"{year}{month}",
-                                job_state,
-                                max_edits=max_edits,
+                # Escaneo rápido por página y traslado de Base Imp Dest Grav / IGV IPM Dest Grav -> Dest No Grav
+                edited_count = 0
+                turbo_ok = False
+
+                if sire_auth["token"]:
+                    try:
+                        def _run_turbo():
+                            return asyncio.run(
+                                _turbo_api_move_to_no_grav(
+                                    sire_auth["token"],
+                                    f"{year}{month}",
+                                    job_state,
+                                    max_edits=max_edits,
+                                )
                             )
-                        )
 
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                        turbo_count, turbo_ok = pool.submit(_run_turbo).result()
-                    edited_count += turbo_count
-                    # Refrescar la tabla en pantalla para que el contador vea Total = 0.00 en vivo
-                    if turbo_count > 0:
-                        act_btn = app_frame.get_by_role("button", name="Actualizar").first
-                        if act_btn.count() > 0 and act_btn.is_visible():
-                            act_btn.click()
-                            login_page.wait_for_timeout(600)
+                        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                            turbo_count, turbo_ok = pool.submit(_run_turbo).result()
+                        edited_count += turbo_count
+                        # Refrescar la tabla en pantalla para que el contador vea Total = 0.00 en vivo
+                        if turbo_count > 0:
+                            act_btn = app_frame.get_by_role("button", name="Actualizar").first
+                            if act_btn.count() > 0 and act_btn.is_visible():
+                                act_btn.click()
+                                login_page.wait_for_timeout(400)
+                                try:
+                                    si_btn = app_frame.locator("ngb-modal-window button:has-text('Si'), ngb-modal-window button:has-text('Sí')").first
+                                    if si_btn.count() > 0 and si_btn.is_visible():
+                                        si_btn.click()
+                                        app_frame.locator("ngb-modal-window").first.wait_for(state="detached", timeout=15000)
+                                except Exception:
+                                    pass
+                                login_page.wait_for_timeout(1000)
+                    except Exception as turbo_err:
+                        _log_job(
+                            job_state,
+                            f"Modo Turbo no disponible ({turbo_err}), usando respaldo UI...",
+                            step=f"Modo Turbo no disponible ({turbo_err}), usando respaldo UI...",
+                        )
+                        turbo_ok = False
+
+                flagged_cars = set(job_state.get("flagged_cars") or [])
+                processed_cars = set(flagged_cars)
+                page_num = 1
+                stop_requested = turbo_ok
+
+                while not stop_requested and page_num <= 50:
+                    _ensure_100_rows()
+                    job_state["step"] = f"Escaneando página {page_num} de Propuesta del RCE (editados: {edited_count})..."
+                    while True:
+                        target = _find_next_taxed_row(
+                            app_frame,
+                            processed_cars,
+                            flagged_cars=flagged_cars,
+                            job_state=job_state,
+                        )
+                        if not target or target.get("error"):
+                            break
+
+                        processed_cars.add(target["car"])
+                        row_chk = app_frame.locator("tbody tr").nth(target["rowIndex"]).locator("input[type='checkbox']").first
+                        if row_chk.count() == 0:
+                            continue
+                        row_chk.scroll_into_view_if_needed()
+                        row_chk.check()
+                        login_page.wait_for_timeout(180)
+
+                        comp_btn = app_frame.get_by_role("button", name="Complementar Propuesta")
+                        if comp_btn.count() == 0 or not comp_btn.is_enabled():
+                            job_state["step"] = "Complementar Propuesta deshabilitado (periodo cerrado o sin permiso)..."
+                            stop_requested = True
+                            break
+
+                        job_state["step"] = (
+                            f"Editando {target['serie']}-{target['nro']} "
+                            f"(BI: {target['bi_dg']:.2f}, IGV: {target['igv_dg']:.2f}) -> No Gravado..."
+                        )
+                        comp_btn.click()
+                        login_page.wait_for_timeout(180)
+                        editar_opt = app_frame.get_by_text("Editar", exact=True).first
+                        if editar_opt.count() == 0 or not editar_opt.is_visible():
                             try:
-                                si_btn = app_frame.locator("ngb-modal-window button:has-text('Si'), ngb-modal-window button:has-text('Sí')").first
-                                if si_btn.count() > 0 and si_btn.is_visible():
-                                    si_btn.click()
-                                    app_frame.locator("ngb-modal-window").first.wait_for(state="detached", timeout=15000)
+                                row_chk.uncheck()
                             except Exception:
                                 pass
-                            login_page.wait_for_timeout(1500)
-                except Exception as turbo_err:
-                    job_state["step"] = f"Modo Turbo no disponible ({turbo_err}), usando respaldo UI..."
-                    turbo_ok = False
+                            continue
 
-            flagged_cars = set(job_state.get("flagged_cars") or [])
-            processed_cars = set(flagged_cars)
-            page_num = 1
-            stop_requested = turbo_ok
+                        editar_opt.click()
+                        if _edit_modal_move_to_no_grav(app_frame, login_page, job_state=job_state, doc_meta=target):
+                            edited_count += 1
+                            job_state["step"] = (
+                                f"Guardado {target['serie']}-{target['nro']} "
+                                f"(total editados: {edited_count})."
+                            )
+                            if _ensure_100_rows():
+                                page_num = 1
+                        else:
+                            if target["car"] in (job_state.get("flagged_cars") or []):
+                                flagged_cars.add(target["car"])
+                            try:
+                                row_chk.uncheck()
+                            except Exception:
+                                pass
 
-            while not stop_requested and page_num <= 50:
-                _ensure_100_rows()
-                job_state["step"] = f"Escaneando página {page_num} de Propuesta del RCE (editados: {edited_count})..."
-                while True:
-                    target = _find_next_taxed_row(
-                        app_frame,
-                        processed_cars,
-                        flagged_cars=flagged_cars,
-                        job_state=job_state,
-                    )
-                    if not target or target.get("error"):
+                        if max_edits is not None and edited_count >= max_edits:
+                            stop_requested = True
+                            break
+
+                    if stop_requested:
                         break
 
-                    processed_cars.add(target["car"])
-                    row_chk = app_frame.locator("tbody tr").nth(target["rowIndex"]).locator("input[type='checkbox']").first
-                    if row_chk.count() == 0:
-                        continue
-                    row_chk.scroll_into_view_if_needed()
-                    row_chk.check()
-                    login_page.wait_for_timeout(180)
-
-                    comp_btn = app_frame.get_by_role("button", name="Complementar Propuesta")
-                    if comp_btn.count() == 0 or not comp_btn.is_enabled():
-                        job_state["step"] = "Complementar Propuesta deshabilitado (periodo cerrado o sin permiso)..."
-                        stop_requested = True
-                        break
-
-                    job_state["step"] = (
-                        f"Editando {target['serie']}-{target['nro']} "
-                        f"(BI: {target['bi_dg']:.2f}, IGV: {target['igv_dg']:.2f}) -> No Gravado..."
-                    )
-                    comp_btn.click()
-                    login_page.wait_for_timeout(180)
-                    editar_opt = app_frame.get_by_text("Editar", exact=True).first
-                    if editar_opt.count() == 0 or not editar_opt.is_visible():
-                        try:
-                            row_chk.uncheck()
-                        except Exception:
-                            pass
-                        continue
-
-                    editar_opt.click()
-                    if _edit_modal_move_to_no_grav(app_frame, login_page, job_state=job_state, doc_meta=target):
-                        edited_count += 1
-                        job_state["step"] = (
-                            f"Guardado {target['serie']}-{target['nro']} "
-                            f"(total editados: {edited_count})."
-                        )
-                        if _ensure_100_rows():
-                            page_num = 1
+                    next_btn = app_frame.locator("button:has-text('Siguiente')").first
+                    if next_btn.count() > 0 and next_btn.is_visible() and next_btn.is_enabled():
+                        page_num += 1
+                        next_btn.click()
+                        login_page.wait_for_timeout(1000)
                     else:
-                        if target["car"] in (job_state.get("flagged_cars") or []):
-                            flagged_cars.add(target["car"])
-                        try:
-                            row_chk.uncheck()
-                        except Exception:
-                            pass
-
-                    if max_edits is not None and edited_count >= max_edits:
-                        stop_requested = True
                         break
 
-                if stop_requested:
-                    break
-
-                next_btn = app_frame.locator("button:has-text('Siguiente')").first
-                if next_btn.count() > 0 and next_btn.is_visible() and next_btn.is_enabled():
-                    page_num += 1
-                    next_btn.click()
-                    login_page.wait_for_timeout(1200)
-                else:
-                    break
-
-            # Captura de evidencia completa (scroll horizontal a columnas de montos para ver todos los totales sin recortes)
-            job_state["step"] = "Guardando captura de evidencia completa en alta resolución..."
-            try:
-                app_frame.evaluate("""() => {
-                    const table = document.querySelector('table');
-                    if (table) {
-                        const scroller = table.closest('.table-responsive, div[style*="overflow"], .dataTables_scrollBody') || table.parentElement;
-                        if (scroller && scroller.scrollWidth > scroller.clientWidth) {
-                            const th = Array.from(table.querySelectorAll('thead th')).find(x => x.innerText.includes('BI Gravado DG'));
-                            if (th) scroller.scrollLeft = Math.max(0, th.offsetLeft - 420);
-                        }
-                    }
-                }""")
-                login_page.wait_for_timeout(400)
-            except Exception:
-                pass
-            login_page.screenshot(path=screenshot_path, full_page=True)
-
-            # Guardar en base de datos
-            flagged_docs = job_state.get("flagged_docs") or []
-            conn = get_connection()
-            try:
-                _persist_rce_edit_result(conn, client_id, period, edited_count, screenshot_name, job_state)
-            finally:
-                conn.close()
-
-            # Salir limpio
-            job_state["step"] = "Cerrando sesión en SUNAT (#btnSalir)..."
-            salir_btn = login_page.locator("#btnSalir")
-            if salir_btn.count() > 0 and salir_btn.is_visible():
-                salir_btn.click()
-                login_page.wait_for_timeout(1500)
-
-            browser.close()
-            job_state["status"] = "DONE"
-            job_state["screenshot"] = screenshot_name
-            if flagged_docs:
-                job_state["step"] = (
-                    f"Completado con {len(flagged_docs)} revisión(es) manual(es) pendiente(s). "
-                    f"Captura guardada: {screenshot_name}"
+                # Captura de evidencia completa (scroll horizontal a columnas de montos para ver todos los totales sin recortes)
+                _log_job(
+                    job_state,
+                    "Guardando captura de evidencia completa en alta resolución...",
+                    step="Guardando captura de evidencia completa en alta resolución...",
                 )
-            else:
-                job_state["step"] = f"Completado con éxito. Captura guardada: {screenshot_name}"
+                try:
+                    app_frame.evaluate("""() => {
+                        const table = document.querySelector('table');
+                        if (table) {
+                            const scroller = table.closest('.table-responsive, div[style*="overflow"], .dataTables_scrollBody') || table.parentElement;
+                            if (scroller && scroller.scrollWidth > scroller.clientWidth) {
+                                const th = Array.from(table.querySelectorAll('thead th')).find(x => x.innerText.includes('BI Gravado DG'));
+                                if (th) scroller.scrollLeft = Math.max(0, th.offsetLeft - 420);
+                            }
+                        }
+                    }""")
+                    login_page.wait_for_timeout(300)
+                except Exception:
+                    pass
+                login_page.screenshot(path=screenshot_path, full_page=True)
+
+                # Guardar en base de datos
+                flagged_docs = job_state.get("flagged_docs") or []
+                conn = get_connection()
+                try:
+                    _persist_rce_edit_result(conn, client_id, period, edited_count, screenshot_name, job_state)
+                finally:
+                    conn.close()
+
+                # Salir limpio
+                job_state["step"] = "Cerrando sesión en SUNAT (#btnSalir)..."
+                salir_btn = login_page.locator("#btnSalir")
+                if salir_btn.count() > 0 and salir_btn.is_visible():
+                    salir_btn.click()
+                    login_page.wait_for_timeout(1000)
+
+                job_state["status"] = "DONE"
+                job_state["screenshot"] = screenshot_name
+                if flagged_docs:
+                    _log_job(
+                        job_state,
+                        f"Completado con {len(flagged_docs)} revisión(es) manual(es) pendiente(s). Captura guardada: {screenshot_name}",
+                        step=(
+                            f"Completado con {len(flagged_docs)} revisión(es) manual(es) pendiente(s). "
+                            f"Captura guardada: {screenshot_name}"
+                        ),
+                    )
+                else:
+                    _log_job(
+                        job_state,
+                        f"Completado con éxito. Captura guardada: {screenshot_name}",
+                        step=f"Completado con éxito. Captura guardada: {screenshot_name}",
+                    )
+            finally:
+                try:
+                    browser.close()
+                except Exception:
+                    pass
     except Exception as exc:
+        _log_job(job_state, f"Error en automatización: {exc}")
         job_state["status"] = "ERROR"
         job_state["step"] = f"Error en automatización: {exc}"
