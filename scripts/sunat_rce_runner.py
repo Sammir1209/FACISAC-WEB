@@ -1371,19 +1371,56 @@ def run_rce_flow_for_client(client_id: int, period: str, job_state: dict, max_ed
                 login_page.wait_for_timeout(300)
                 _dismiss_sire_modals()
 
+                def _wait_spinner_hidden(timeout_ms: int = 8000):
+                    try:
+                        sp = app_frame.locator(".ngx-spinner-overlay").first
+                        if sp.count() > 0 and sp.is_visible():
+                            sp.wait_for(state="hidden", timeout=timeout_ms)
+                    except Exception:
+                        pass
+
                 def _select_ng_option(control_name: str, option_text: str):
                     sel = app_frame.locator(f"ng-select[formcontrolname='{control_name}']")
-                    for _ in range(4):
+                    last_options: list[str] = []
+                    for _attempt in range(6):
                         _dismiss_sire_modals()
-                        sel.click()
+                        _wait_spinner_hidden(8000)
+
+                        # Abrir solo si el panel no está abierto (evitar toggle-close accidental)
+                        panel = app_frame.locator(".ng-dropdown-panel").first
+                        if panel.count() == 0 or not panel.is_visible():
+                            sel.click()
+                            login_page.wait_for_timeout(300)
+
                         opt = app_frame.locator(".ng-option", has_text=option_text).first
-                        for _ in range(8):
+                        for _ in range(12):
                             if opt.count() > 0 and opt.is_visible():
                                 opt.click()
                                 return
-                            login_page.wait_for_timeout(150)
-                        login_page.wait_for_timeout(300)
-                    raise RuntimeError(f"No se encontró la opción '{option_text}' en SIRE ({control_name}). Verifica si el contribuyente tiene SIRE habilitado.")
+                            login_page.wait_for_timeout(200)
+
+                        try:
+                            last_options = [
+                                t.strip()
+                                for t in app_frame.locator(".ng-option").all_inner_texts()
+                                if t.strip()
+                            ]
+                        except Exception:
+                            last_options = []
+
+                        # Cerrar dropdown si quedó vacío / cargando antes de reintentar
+                        try:
+                            if panel.count() > 0 and panel.is_visible():
+                                login_page.keyboard.press("Escape")
+                        except Exception:
+                            pass
+                        login_page.wait_for_timeout(900)
+
+                    avail = f" Opciones visibles: {last_options}" if last_options else ""
+                    raise RuntimeError(
+                        f"No se encontró la opción '{option_text}' en SIRE ({control_name}). "
+                        f"Verifica si el contribuyente tiene SIRE habilitado.{avail}"
+                    )
 
                 _log_job(
                     job_state,
