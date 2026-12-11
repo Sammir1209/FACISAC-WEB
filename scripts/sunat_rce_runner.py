@@ -1575,6 +1575,7 @@ def run_rce_flow_for_client(client_id: int, period: str, job_state: dict, max_ed
                         editar_opt.click()
                         if _edit_modal_move_to_no_grav(app_frame, login_page, job_state=job_state, doc_meta=target):
                             edited_count += 1
+                            job_state["edited_so_far"] = edited_count
                             job_state["step"] = (
                                 f"Guardado {target['serie']}-{target['nro']} "
                                 f"(total editados: {edited_count})."
