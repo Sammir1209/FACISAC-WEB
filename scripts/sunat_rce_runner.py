@@ -1356,9 +1356,17 @@ def run_rce_flow_for_client(client_id: int, period: str, job_state: dict, max_ed
                 _log_job(job_state, "Módulo SIRE RCE listo en pantalla.")
 
                 def _dismiss_sire_modals():
-                    for _ in range(4):
+                    for _ in range(5):
                         try:
-                            mb = app_frame.locator("ngb-modal-window button:has-text('Aceptar'), ngb-modal-window button:has-text('Cerrar'), ngb-modal-window button:has-text('Si'), ngb-modal-window button:has-text('Sí'), ngb-modal-window button").first
+                            mb = app_frame.locator(
+                                "ngb-modal-window button:has-text('Aceptar'), "
+                                "ngb-modal-window button:has-text('Entendido'), "
+                                "ngb-modal-window button:has-text('Cerrar'), "
+                                "ngb-modal-window button:has-text('Si'), "
+                                "ngb-modal-window button:has-text('Sí'), "
+                                "ngb-modal-window button.close, "
+                                "ngb-modal-window button"
+                            ).first
                             if mb.count() > 0 and mb.is_visible():
                                 mb.click(timeout=3000)
                                 login_page.wait_for_timeout(300)
@@ -1389,15 +1397,31 @@ def run_rce_flow_for_client(client_id: int, period: str, job_state: dict, max_ed
                         # Abrir solo si el panel no está abierto (evitar toggle-close accidental)
                         panel = app_frame.locator(".ng-dropdown-panel").first
                         if panel.count() == 0 or not panel.is_visible():
-                            sel.click()
+                            try:
+                                sel.click(timeout=4000)
+                            except Exception:
+                                _dismiss_sire_modals()
+                                login_page.wait_for_timeout(300)
+                                continue
                             login_page.wait_for_timeout(300)
 
                         opt = app_frame.locator(".ng-option", has_text=option_text).first
+                        clicked = False
                         for _ in range(12):
+                            if app_frame.locator("ngb-modal-window").count() > 0:
+                                _dismiss_sire_modals()
+                                break
                             if opt.count() > 0 and opt.is_visible():
-                                opt.click()
-                                return
+                                try:
+                                    opt.click(timeout=3000)
+                                    clicked = True
+                                    break
+                                except Exception:
+                                    _dismiss_sire_modals()
+                                    break
                             login_page.wait_for_timeout(200)
+                        if clicked:
+                            return
 
                         try:
                             last_options = [
