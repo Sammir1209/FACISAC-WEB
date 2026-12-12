@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app.db import init_schema
-from app.routers import afp, invoices, management, rapifac_flow, sire_accounting, system
+from app.routers import afp, invoices, management, rapifac_flow, sire_accounting, system, whatsapp
 from app.state import RCE_JOBS, STATIC_DIR
 
 
@@ -48,6 +48,7 @@ app.include_router(sire_accounting.router)
 app.include_router(management.router)
 app.include_router(afp.router)
 app.include_router(rapifac_flow.router)
+app.include_router(whatsapp.router)
 
 
 if __name__ == "__main__":

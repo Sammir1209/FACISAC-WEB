@@ -10,9 +10,11 @@ import {
   FileCheck2,
   Info,
   Loader2,
+  MessageCircle,
   RefreshCw,
   ShieldAlert,
 } from "lucide-react";
+import { WhatsAppLinkedDialog } from "@/components/WhatsAppLinkedDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -44,7 +46,16 @@ export function RceWorkspace({ clientId, businessName, ruc, onUpdated }: RceWork
   const [jobModalOpen, setJobModalOpen] = useState(false);
   const [job, setJob] = useState<RceJobStatus | null>(null);
   const [previewImg, setPreviewImg] = useState<string | null>(null);
+  const [waOpen, setWaOpen] = useState(false);
+  const [waScreenshot, setWaScreenshot] = useState<string | null>(null);
+  const [waEditedCount, setWaEditedCount] = useState(0);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const openWhatsApp = (shot?: string | null, edited = 0) => {
+    setWaScreenshot(shot || null);
+    setWaEditedCount(edited);
+    setWaOpen(true);
+  };
 
   const loadHistory = useCallback(async () => {
     setLoadingHistory(true);
@@ -224,6 +235,13 @@ export function RceWorkspace({ clientId, businessName, ruc, onUpdated }: RceWork
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           <Button variant="success" size="md" onClick={runRceRobot} className="font-extrabold shadow-sm">
             <Bot className="w-4 h-4" aria-hidden="true" /> Ejecutar Robot RCE ({period})
+          </Button>
+          <Button
+            variant="glass"
+            size="md"
+            onClick={() => openWhatsApp(history[0]?.screenshot_file || null, history[0]?.records_edited || 0)}
+          >
+            <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" /> WhatsApp
           </Button>
           <Button variant="glass" size="md" loading={loadingHistory} onClick={loadHistory}>
             {!loadingHistory && <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />} Actualizar
@@ -628,13 +646,22 @@ export function RceWorkspace({ clientId, businessName, ruc, onUpdated }: RceWork
                           ? "Verificado en SUNAT: Totales DG en 0.00 ✓"
                           : "Evidencia RCE capturada"}
                       </span>
-                      <Button
-                        variant="success"
-                        size="xs"
-                        onClick={() => setPreviewImg(`/evidencias/${job.screenshot}`)}
-                      >
-                        <Eye className="w-3 h-3" aria-hidden="true" /> Ampliar Captura
-                      </Button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          onClick={() => openWhatsApp(job.screenshot, job.edited_so_far || 0)}
+                        >
+                          <MessageCircle className="w-3 h-3" aria-hidden="true" /> Enviar por WhatsApp
+                        </Button>
+                        <Button
+                          variant="success"
+                          size="xs"
+                          onClick={() => setPreviewImg(`/evidencias/${job.screenshot}`)}
+                        >
+                          <Eye className="w-3 h-3" aria-hidden="true" /> Ampliar Captura
+                        </Button>
+                      </div>
                     </div>
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
@@ -700,6 +727,16 @@ export function RceWorkspace({ clientId, businessName, ruc, onUpdated }: RceWork
           )}
         </DialogContent>
       </Dialog>
+      {/* MODAL WHATSAPP DISPOSITIVOS VINCULADOS (QR / CÓDIGO 8 DÍGITOS) */}
+      <WhatsAppLinkedDialog
+        open={waOpen}
+        onOpenChange={setWaOpen}
+        businessName={businessName}
+        ruc={ruc}
+        period={period}
+        screenshotFile={waScreenshot}
+        editedCount={waEditedCount}
+      />
     </div>
   );
 }
