@@ -75,40 +75,83 @@ def _capture_qr_base64(page) -> Optional[str]:
     return None
 
 
+def _find_visible_phone_link_btn(page):
+    selectors = [
+        "[data-testid='link_device_qr_phone_number_link']",
+        "[role='button']:has-text('Iniciar sesión con número de teléfono')",
+        "button:has-text('Iniciar sesión con número de teléfono')",
+        "[role='button']:has-text('Vincular con número de teléfono')",
+        "button:has-text('Vincular con número de teléfono')",
+        "[role='button']:has-text('Vincular con el número de teléfono')",
+        "[role='button']:has-text('Log in with phone number')",
+        "button:has-text('Log in with phone number')",
+        "[role='button']:has-text('Link with phone number')",
+        "button:has-text('Link with phone number')",
+    ]
+    for sel in selectors:
+        loc = page.locator(sel)
+        cnt = loc.count()
+        for i in range(cnt):
+            el = loc.nth(i)
+            try:
+                if not el.is_visible():
+                    continue
+                box = el.bounding_box()
+                if box and box["x"] >= 0 and box["width"] > 10 and box["height"] > 10:
+                    return el
+            except Exception:
+                continue
+    return None
+
+
 def _request_pairing_code_on_page(page, phone_number: str) -> Optional[str]:
     clean = _clean_phone(phone_number)
     if len(clean) < 10:
         raise ValueError("Ingresa un número válido con código de país (ej: 51987654321 o 987654321).")
 
-    # Buscar enlace/botón "Vincular con número de teléfono" / "Link with phone number"
-    link_btn = page.locator(
-        "span[role='button']:has-text('Vincular con número de teléfono'), "
-        "button:has-text('Vincular con número de teléfono'), "
-        "span[role='button']:has-text('Link with phone number'), "
-        "button:has-text('Link with phone number')"
-    ).first
-    if link_btn.count() == 0 or not link_btn.is_visible():
-        raise RuntimeError("No apareció la opción 'Vincular con número de teléfono' en WhatsApp Web. Intenta con QR o recarga la sesión.")
+    # Si ya estamos en la pantalla de ingreso de teléfono, no hace falta volver a pulsar el botón
+    phone_inp_sel = "input[aria-label*='teléfono'], input[aria-label*='phone'], input[type='text']"
+    already_in_phone_screen = False
+    try:
+        cand = page.locator(phone_inp_sel).last
+        if cand.count() > 0 and cand.is_visible():
+            already_in_phone_screen = True
+    except Exception:
+        pass
 
-    link_btn.click(timeout=5000)
-    page.wait_for_timeout(1000)
+    if not already_in_phone_screen:
+        link_btn = None
+        # Esperar hasta 20s a que WhatsApp Web termine de cargar la pantalla QR y muestre el botón
+        for _ in range(40):
+            link_btn = _find_visible_phone_link_btn(page)
+            if link_btn is not None:
+                break
+            page.wait_for_timeout(500)
+
+        if link_btn is None:
+            raise RuntimeError("No apareció la opción 'Iniciar sesión / Vincular con número de teléfono' en WhatsApp Web. Intenta con QR o recarga la sesión.")
+
+        link_btn.click(timeout=5000)
+        page.wait_for_timeout(1200)
 
     # Ingresar número en el input telefónico
-    phone_inp = page.locator("input[aria-label*='teléfono'], input[aria-label*='phone'], input[type='text']").last
-    phone_inp.wait_for(state="visible", timeout=8000)
+    phone_inp = page.locator(phone_inp_sel).last
+    phone_inp.wait_for(state="visible", timeout=10000)
     phone_inp.click()
     page.keyboard.press("Control+A")
     page.keyboard.press("Backspace")
     phone_inp.fill(f"+{clean}")
-    page.wait_for_timeout(400)
+    page.wait_for_timeout(500)
 
     next_btn = page.locator(
-        "button:has-text('Siguiente'), button:has-text('Next'), div[role='button']:has-text('Siguiente')"
+        "button:has-text('Siguiente'), [role='button']:has-text('Siguiente'), "
+        "button:has-text('Next'), [role='button']:has-text('Next')"
     ).first
+    next_btn.wait_for(state="visible", timeout=5000)
     next_btn.click(timeout=5000)
 
-    # Esperar hasta 15s a que aparezca el código de 8 caracteres
-    for _ in range(30):
+    # Esperar hasta 20s a que aparezca el código de 8 caracteres
+    for _ in range(40):
         page.wait_for_timeout(500)
         try:
             code_container = page.locator("[data-link-code]").first
@@ -117,7 +160,7 @@ def _request_pairing_code_on_page(page, phone_number: str) -> Optional[str]:
                 clean_code = re.sub(r"[^A-Z0-9]", "", raw_code.upper())
                 if len(clean_code) >= 8:
                     return f"{clean_code[:4]}-{clean_code[4:8]}"
-            # Respaldo: leer spans de 1 carácter dentro del bloque de código
+            # Respaldo: leer código de 8 caracteres alfanuméricos (ej. ABCD-EFGH o ABCD EFGH)
             body_txt = page.locator("body").inner_text()
             m = re.search(r"\b([A-Z0-9]{4})[-\s]?([A-Z0-9]{4})\b", body_txt)
             if m and not m.group(1).isdigit():
@@ -157,16 +200,29 @@ def _send_wa_on_page(page, phone: str, text: str, image_path: Optional[str] = No
             if file_inp.count() > 0:
                 file_inp.set_input_files(image_path)
                 page.wait_for_timeout(1500)
-                send_media_btn = page.locator("span[data-icon='send'], div[aria-label='Enviar'], button[aria-label='Enviar'], div[aria-label='Send']").last
+                send_media_btn = page.locator(
+                    "span[data-icon='wds-ic-send-filled'], span[data-icon='send'], "
+                    "div[role='button'][aria-label='Enviar'], button[aria-label='Enviar'], "
+                    "div[role='button'][aria-label='Send'], button[aria-label='Send']"
+                ).last
                 send_media_btn.wait_for(state="visible", timeout=10000)
-                send_media_btn.click()
+                try:
+                    send_media_btn.click(force=True, timeout=5000)
+                except Exception:
+                    page.keyboard.press("Enter")
                 page.wait_for_timeout(1800)
                 return {"ok": True, "phone": clean, "with_image": True}
 
     # Enviar mensaje de texto
-    send_btn = page.locator("button[aria-label='Enviar'], span[data-icon='send'], button[aria-label='Send']").last
+    send_btn = page.locator(
+        "span[data-icon='wds-ic-send-filled'], span[data-icon='send'], "
+        "button[aria-label='Enviar'], button[aria-label='Send']"
+    ).last
     if send_btn.count() > 0 and send_btn.is_visible():
-        send_btn.click(timeout=5000)
+        try:
+            send_btn.click(force=True, timeout=5000)
+        except Exception:
+            page.keyboard.press("Enter")
     else:
         msg_box = page.locator("footer div[contenteditable='true']").last
         msg_box.focus()
@@ -193,6 +249,7 @@ def _worker_loop():
         context = playwright.chromium.launch_persistent_context(
             user_data_dir=SESSION_DIR,
             headless=True,
+            locale="es-PE",
             viewport={"width": 1280, "height": 860},
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         )
@@ -242,6 +299,7 @@ def _worker_loop():
                             connected=True,
                             qr_base64=None,
                             pairing_code=None,
+                            last_error=None,
                             message="WhatsApp vinculado y listo para enviar reportes RCE.",
                         )
                     elif mode == "code":
@@ -255,6 +313,16 @@ def _worker_loop():
                             message=f"Ingresa el código {code} en tu celular (WhatsApp -> Dispositivos vinculados).",
                         )
                     else:
+                        qr_switch = page.locator(
+                            "[role='button']:has-text('código QR'), button:has-text('código QR'), "
+                            "[role='button']:has-text('QR code'), button:has-text('QR code')"
+                        ).first
+                        try:
+                            if qr_switch.count() > 0 and qr_switch.is_visible():
+                                qr_switch.click(timeout=3000)
+                                page.wait_for_timeout(800)
+                        except Exception:
+                            pass
                         qr = _capture_qr_base64(page)
                         _set_state(
                             status="QR_READY" if qr else "STARTING",
